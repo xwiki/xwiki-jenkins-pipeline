@@ -104,12 +104,12 @@ class PnpmAuditTest extends BasePipelineTest
             (Object message) -> this.messages.add(String.valueOf(message)));
         getHelper().registerAllowedMethod(method("stage", String.class, Closure.class), new Closure<Void>(this)
         {
-            public void doCall(String name, Closure<?> body)
+            public void doCall(String name, Closure<?> body) throws Exception
             {
                 PnpmAuditTest.this.stages.add(name);
                 try {
                     body.call();
-                } catch (RuntimeException e) {
+                } catch (Exception e) {
                     PnpmAuditTest.this.failedStages.add(name);
                     throw e;
                 }
@@ -191,15 +191,15 @@ class PnpmAuditTest extends BasePipelineTest
         pnpmAudit(new HashMap<>());
 
         assertEquals(4, this.shellCommands.size(), this.shellCommands.toString());
-        assertEquals("mvn -f pom.xml -N help:evaluate -Dexpression=node.version -q -DforceStdout",
+        assertEquals("mvn -f 'pom.xml' -N help:evaluate -Dexpression=node.version -q -DforceStdout",
             this.shellCommands.get(0));
-        assertEquals("mvn -f pom.xml -N help:evaluate -Dexpression=pnpm.version -q -DforceStdout",
+        assertEquals("mvn -f 'pom.xml' -N help:evaluate -Dexpression=pnpm.version -q -DforceStdout",
             this.shellCommands.get(1));
-        assertEquals("mvn -f pom.xml -N --no-transfer-progress " + PLUGIN + ":install-node-and-pnpm "
-            + "-DinstallDirectory=/ws@tmp/pnpm-audit -DnodeVersion=v24.21.0 -DpnpmVersion=11.28.4",
+        assertEquals("mvn -f 'pom.xml' -N --no-transfer-progress " + PLUGIN + ":install-node-and-pnpm "
+            + "-DinstallDirectory='/ws@tmp/pnpm-audit' -DnodeVersion=v24.21.0 -DpnpmVersion=11.28.4",
             this.shellCommands.get(2));
-        assertEquals("mvn -f pom.xml -N --no-transfer-progress " + PLUGIN + ":pnpm "
-            + "-DinstallDirectory=/ws@tmp/pnpm-audit -DworkingDirectory=/ws/. "
+        assertEquals("mvn -f 'pom.xml' -N --no-transfer-progress " + PLUGIN + ":pnpm "
+            + "-DinstallDirectory='/ws@tmp/pnpm-audit' -DworkingDirectory='/ws/.' "
             + "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", this.shellCommands.get(3));
         assertEquals("SUCCESS", this.currentBuild.get("result"));
         assertTrue(this.mails.isEmpty());
@@ -217,8 +217,8 @@ class PnpmAuditTest extends BasePipelineTest
         // directory.
         assertEquals(5, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":install-node")).count());
-        assertTrue(this.shellCommands.get(3).contains("-DworkingDirectory=/ws/. "));
-        assertTrue(this.shellCommands.get(4).contains("-DworkingDirectory=/ws/module/sub "));
+        assertTrue(this.shellCommands.get(3).contains("-DworkingDirectory='/ws/.' "));
+        assertTrue(this.shellCommands.get(4).contains("-DworkingDirectory='/ws/module/sub' "));
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
 
@@ -231,7 +231,7 @@ class PnpmAuditTest extends BasePipelineTest
         config.put("pom", "other/pom.xml");
         pnpmAudit(config);
 
-        assertTrue(this.shellCommands.stream().allMatch(command -> command.startsWith("mvn -f other/pom.xml ")),
+        assertTrue(this.shellCommands.stream().allMatch(command -> command.startsWith("mvn -f 'other/pom.xml' ")),
             this.shellCommands.toString());
     }
 
@@ -240,7 +240,7 @@ class PnpmAuditTest extends BasePipelineTest
     {
         this.lockFiles.add("pnpm-lock.yaml");
         this.lockFiles.add("module/pnpm-lock.yaml");
-        this.statuses.put("-DworkingDirectory=/ws/module ", 1);
+        this.statuses.put("-DworkingDirectory='/ws/module' ", 1);
 
         IllegalStateException error = assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
 
@@ -418,6 +418,48 @@ class PnpmAuditTest extends BasePipelineTest
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
     }
 
+    @Test
+    void interruptedFirstCallReleasesTheWaitingCall() throws Exception
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        CountDownLatch release = blockTheAuditUntilTheSecondCallWaits();
+        getHelper().registerAllowedMethod(method("sh", Map.class), new Closure<Object>(this)
+        {
+            public Object doCall(Map<?, ?> parameters) throws InterruptedException
+            {
+                String command = String.valueOf(parameters.get("script"));
+                PnpmAuditTest.this.shellCommands.add(command);
+                if (parameters.get("returnStdout") == Boolean.TRUE) {
+                    return PnpmAuditTest.this.pomProperties.getOrDefault(
+                        command.replaceAll(".*-Dexpression=(\\S+) .*", "$1"), "null object or invalid expression");
+                }
+                if (command.contains(":pnpm ")) {
+                    PnpmAuditTest.this.auditStarted.countDown();
+                    awaitQuietly(release);
+                    throw new InterruptedException("The build was aborted");
+                }
+                return 0;
+            }
+        });
+
+        Future<?> first = startInBackground("Main");
+        assertTrue(this.auditStarted.await(10, TimeUnit.SECONDS));
+        IllegalStateException error =
+            assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
+        ExecutionException firstError = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+
+        // The waiting call is released instead of hanging, with the usual pointer message.
+        assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
+        assertEquals("The build was aborted", rootCause(firstError).getMessage());
+        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.failedStages);
+        // An interruption is not an audit result worth a mail.
+        assertTrue(this.mails.isEmpty());
+        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
+        // A later call does not run the audit again either.
+        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Later"));
+        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
+    }
+
     private CountDownLatch blockTheAuditUntilTheSecondCallWaits()
     {
         CountDownLatch release = new CountDownLatch(1);
@@ -441,6 +483,15 @@ class PnpmAuditTest extends BasePipelineTest
         // Load the script before starting the threads.
         loadAuditScript();
         return release;
+    }
+
+    private static Throwable rootCause(Throwable error)
+    {
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     private static void awaitQuietly(CountDownLatch latch)

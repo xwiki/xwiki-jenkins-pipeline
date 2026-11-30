@@ -23,8 +23,9 @@
 import groovy.transform.Field
 
 /**
- * State of the audit for the current run: {@code null} before any audit, {@code 'RUNNING'} while a build runs it,
- * then the result. The script instance is shared by all the builds (and parallel branches) of the run.
+ * State of the audit for the current run: {@code null} before any audit, then {@code 'RUNNING'} while a build runs it,
+ * then {@code 'PASSED'} or {@code 'FAILED'}. The script instance is shared by all the builds (and parallel branches) of
+ * the run.
  */
 @Field def pnpmAuditState = null
 
@@ -46,9 +47,6 @@ void call(config, javaMavenConfig, name = 'Default')
     def firstCaller = pnpmAuditState == null
     if (firstCaller) {
         pnpmAuditState = 'RUNNING'
-    }
-
-    if (firstCaller) {
         try {
             stage('pnpm audit') {
                 echoXWiki "Running the pnpm audit for build ${name}"
@@ -57,14 +55,11 @@ void call(config, javaMavenConfig, name = 'Default')
         } catch (Throwable e) {
             // Release the builds waiting for the result, also when the audit is interrupted.
             if (pnpmAuditState == 'RUNNING') {
-                pnpmAuditState = [failed: true, name: name]
+                pnpmAuditState = 'FAILED'
             }
             throw e
         }
-        return
-    }
-
-    if (pnpmAuditState == 'RUNNING') {
+    } else if (pnpmAuditState == 'RUNNING') {
         // Fail inside the stage so that it shows as failed.
         stage('Wait for pnpm audit') {
             waitUntil {
@@ -72,15 +67,14 @@ void call(config, javaMavenConfig, name = 'Default')
             }
             failIfAuditFailed()
         }
-        return
+    } else {
+        failIfAuditFailed()
     }
-    failIfAuditFailed()
 }
 
 private void failIfAuditFailed()
 {
-    if (pnpmAuditState.failed) {
-        currentBuild.result = 'FAILURE'
+    if (pnpmAuditState == 'FAILED') {
         error "pnpm audit failed, see stage \"pnpm audit\""
     }
 }
@@ -89,7 +83,7 @@ private void runAudit(config, javaMavenConfig, name)
 {
     def lockFiles = findFiles(glob: '**/pnpm-lock.yaml', excludes: '**/node_modules/**,**/target/**')
     if (lockFiles.size() == 0) {
-        pnpmAuditState = [failed: false, name: name]
+        pnpmAuditState = 'PASSED'
         echoXWiki "No pnpm-lock.yaml file found, skipping the pnpm audit"
         return
     }
@@ -98,6 +92,8 @@ private void runAudit(config, javaMavenConfig, name)
     def plugin = 'com.github.eirslett:frontend-maven-plugin'
     def pomFile = config.pom ?: 'pom.xml'
     def installDirectory = "${pwd(tmp: true)}/pnpm-audit"
+    def quotedPom = shellQuote(pomFile)
+    def quotedInstallDirectory = shellQuote(installDirectory)
     def mavenTool = config.mavenTool?.trim() ?: ''
     def failures = []
     try {
@@ -115,8 +111,8 @@ private void runAudit(config, javaMavenConfig, name)
                     "[${pnpmVersion}] properties must be defined in ${pomFile}")
             } else {
                 echoXWiki "Installing Node [${nodeVersion}] and pnpm [${pnpmVersion}] in ${installDirectory}"
-                def installStatus = sh script: "mvn -f ${pomFile} -N --no-transfer-progress ${plugin}:" +
-                    "install-node-and-pnpm -DinstallDirectory=${installDirectory} -DnodeVersion=${nodeVersion} " +
+                def installStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress ${plugin}:" +
+                    "install-node-and-pnpm -DinstallDirectory=${quotedInstallDirectory} -DnodeVersion=${nodeVersion} " +
                     "-DpnpmVersion=${pnpmVersion}", returnStatus: true
                 if (installStatus != 0) {
                     failures.add("Cannot run the pnpm audit: failed to install Node and pnpm (exit code " +
@@ -127,8 +123,9 @@ private void runAudit(config, javaMavenConfig, name)
                         def directory = lockFile.path.contains('/') ?
                             lockFile.path.substring(0, lockFile.path.lastIndexOf('/')) : '.'
                         echoXWiki "Running pnpm audit for ${lockFile.path}"
-                        def auditStatus = sh script: "mvn -f ${pomFile} -N --no-transfer-progress ${plugin}:pnpm " +
-                            "-DinstallDirectory=${installDirectory} -DworkingDirectory=${pwd()}/${directory} " +
+                        def auditStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress ${plugin}:pnpm " +
+                            "-DinstallDirectory=${quotedInstallDirectory} " +
+                            "-DworkingDirectory=${shellQuote(pwd() + '/' + directory)} " +
                             "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", returnStatus: true
                         if (auditStatus != 0) {
                             failures.add("pnpm audit failed for ${lockFile.path} (exit code ${auditStatus}), see " +
@@ -146,10 +143,10 @@ private void runAudit(config, javaMavenConfig, name)
     }
 
     if (failures.isEmpty()) {
-        pnpmAuditState = [failed: false, name: name]
+        pnpmAuditState = 'PASSED'
         echoXWiki "pnpm audit passed for all the pnpm-lock.yaml files"
     } else {
-        pnpmAuditState = [failed: true, name: name]
+        pnpmAuditState = 'FAILED'
         for (def failure in failures) {
             echoXWiki "ERROR: ${failure}"
         }
@@ -163,8 +160,14 @@ private void runAudit(config, javaMavenConfig, name)
 
 private def getPomProperty(pomFile, property)
 {
-    def value = sh(script: "mvn -f ${pomFile} -N help:evaluate -Dexpression=${property} -q -DforceStdout",
+    def value = sh(script: "mvn -f ${shellQuote(pomFile)} -N help:evaluate -Dexpression=${property} -q -DforceStdout",
         returnStdout: true).trim()
     // Maven prints this message when the property is not defined.
     return value == '' || value.startsWith('null object') ? null : value
+}
+
+// Single-quote a value for the shell: the paths come from the repository, which is not trusted.
+private String shellQuote(value)
+{
+    return "'" + value.toString().replace("'", "'\\''") + "'"
 }

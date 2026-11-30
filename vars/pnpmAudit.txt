@@ -6,6 +6,11 @@ run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit` st
 calls made while it runs (parallel branches) wait for its result in a `Wait for pnpm audit` stage, which shows the
 waiting time. The later calls reuse the result without running the audit again and create no stage. Environment test jobs follow the same rule.
 
+The audit is defined by the first call of the run: its workspace (so its lockfiles), its `config` (`pom`, `mavenTool`,
+`skipMail`) and its Java configuration are used for the whole run, and its build name goes in the mail subject. The
+result is not computed again for the other calls, even when their workspace or `pom` differ. This is intended: all the
+builds of a run check out the same commit.
+
 A failing audit sends one mail (unless `skipMail` is set) and stops the pipeline before the build, so vulnerable
 dependencies are not installed or executed. The other calls stop with a short message that points to the stage holding
 the audit output, for example `pnpm audit failed, see stage "pnpm audit"`, and send no mail. The audit only
@@ -20,8 +25,8 @@ To accept a false positive, add the GHSA ID of the advisory to the audit configu
 
 * pnpm 11 and later: run `pnpm audit --ignore GHSA-xxxx-xxxx-xxxx`. It adds the ID to `auditConfig.ignoreGhsas` in
   `pnpm-workspace.yaml` (the file is created when it does not exist).
-* pnpm 10: run `pnpm audit --ignore GHSA-xxxx-xxxx-xxxx`. It adds the ID to `auditConfig.ignoreCves` in
-  `pnpm-workspace.yaml`.
+* pnpm 10: do not use `--ignore`. It writes the ID to `auditConfig.ignoreCves`, which pnpm 10 only matches against CVE
+  IDs, so the ignore has no effect. Add the GHSA ID by hand to `auditConfig.ignoreGhsas` in `pnpm-workspace.yaml`.
 * pnpm 9: the `--ignore` option does not exist. Add the ID by hand to `pnpm.auditConfig.ignoreGhsas` in `package.json`.
 
 Only advisories with a GHSA ID can be ignored. An unfixable advisory (no patched version exists) also fails the audit
