@@ -65,14 +65,21 @@ void call(config, javaMavenConfig, name = 'Default')
     }
 
     if (pnpmAuditState == 'RUNNING') {
+        // Fail inside the stage so that it shows as failed.
         stage('Wait for pnpm audit') {
             waitUntil {
                 pnpmAuditState != 'RUNNING'
             }
+            failIfAuditFailed()
         }
+        return
     }
-    def result = pnpmAuditState
-    if (result.failed) {
+    failIfAuditFailed()
+}
+
+private void failIfAuditFailed()
+{
+    if (pnpmAuditState.failed) {
         currentBuild.result = 'FAILURE'
         error "pnpm audit failed, see stage \"pnpm audit\""
     }
@@ -133,7 +140,8 @@ private void runAudit(config, javaMavenConfig, name)
         }
     } catch (InterruptedException e) {
         throw e
-    } catch (Exception e) {
+    } catch (Throwable e) {
+        // Also catch the errors (such as NoSuchMethodError for a missing plugin step) to report them like any failure.
         failures.add("Cannot run the pnpm audit: ${e.message}")
     }
 

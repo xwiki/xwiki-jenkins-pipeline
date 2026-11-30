@@ -66,6 +66,8 @@ class PnpmAuditTest extends BasePipelineTest
 
     private final List<String> stages = new ArrayList<>();
 
+    private final List<String> failedStages = new ArrayList<>();
+
     private Map<String, Object> currentBuild;
 
     private Script script;
@@ -87,6 +89,7 @@ class PnpmAuditTest extends BasePipelineTest
         this.lockFiles.clear();
         this.statuses.clear();
         this.stages.clear();
+        this.failedStages.clear();
         this.script = null;
         this.onWait = () -> { };
         this.waits = 0;
@@ -104,7 +107,12 @@ class PnpmAuditTest extends BasePipelineTest
             public void doCall(String name, Closure<?> body)
             {
                 PnpmAuditTest.this.stages.add(name);
-                body.call();
+                try {
+                    body.call();
+                } catch (RuntimeException e) {
+                    PnpmAuditTest.this.failedStages.add(name);
+                    throw e;
+                }
             }
         });
         getHelper().registerAllowedMethod(method("waitUntil", Closure.class), new Closure<Void>(this)
@@ -291,6 +299,26 @@ class PnpmAuditTest extends BasePipelineTest
     }
 
     @Test
+    void errorDuringTheAuditIsReportedLikeAFailure()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        getHelper().registerAllowedMethod(method("withMaven", Map.class, Closure.class), new Closure<Void>(this)
+        {
+            public void doCall(Map<?, ?> arguments, Closure<?> body)
+            {
+                throw new NoSuchMethodError("No such DSL method 'invokerPublisher'");
+            }
+        });
+
+        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
+
+        assertEquals("FAILURE", this.currentBuild.get("result"));
+        assertEquals(List.of("ERROR:Default"), this.mails);
+        assertTrue(this.messages.contains("ERROR: Cannot run the pnpm audit: No such DSL method 'invokerPublisher'"),
+            this.messages.toString());
+    }
+
+    @Test
     void auditStageNamedAfterTheBuild()
     {
         this.lockFiles.add("pnpm-lock.yaml");
@@ -339,6 +367,9 @@ class PnpmAuditTest extends BasePipelineTest
 
         assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
         assertEquals(commands, this.shellCommands.size());
+        // No wait, so no new stage: only the audit stage of the first call failed.
+        assertEquals(List.of("pnpm audit"), this.stages);
+        assertEquals(List.of("pnpm audit"), this.failedStages);
         assertEquals(List.of("ERROR:Main"), this.mails);
         assertEquals("FAILURE", this.currentBuild.get("result"));
     }
@@ -359,6 +390,7 @@ class PnpmAuditTest extends BasePipelineTest
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count(),
             this.shellCommands.toString());
         assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.stages);
+        assertTrue(this.failedStages.isEmpty(), this.failedStages.toString());
         assertTrue(this.mails.isEmpty());
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
@@ -380,6 +412,8 @@ class PnpmAuditTest extends BasePipelineTest
         assertTrue(firstError.getCause().getMessage().startsWith("pnpm audit failed: pnpm audit failed for "),
             firstError.getCause().getMessage());
         assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.stages);
+        // The waiting caller fails inside its stage so that the stage shows as failed.
+        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.failedStages);
         assertEquals(List.of("ERROR:Main"), this.mails);
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
     }
