@@ -20,10 +20,20 @@
  * 02110-1301 USA, or see the FSF site: http://www.fsf.org.
  */
 
+import groovy.transform.Field
+
 /**
- * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace. Node and pnpm are installed in
- * the temporary directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and
- * {@code pnpm.version} properties of the pom. A failing audit sends a mail and stops the pipeline.
+ * State of the audit for the current run: {@code null} before any audit, {@code 'RUNNING'} while a build runs it,
+ * then the result. The script instance is shared by all the builds (and parallel branches) of the run.
+ */
+@Field def pnpmAuditState = null
+
+/**
+ * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run. The first build to call
+ * this step runs the audit in a {@code pnpm audit for <name>} stage. The builds called while it runs wait for its
+ * result, and the later builds reuse it. Node and pnpm are installed in the temporary directory of the workspace
+ * with the frontend-maven-plugin, using the {@code node.version} and {@code pnpm.version} properties of the pom. A
+ * failing audit sends a mail and stops the pipeline.
  *
  * @param config the configuration map passed to the {@code xwikiBuild} step
  * @param javaMavenConfig the result of {@code configureJavaTool}
@@ -31,8 +41,43 @@
  */
 void call(config, javaMavenConfig, name = 'Default')
 {
+    // No pipeline step between the read and the write of the state, so that the CPS thread cannot switch to another
+    // branch in between and let two builds run the audit.
+    def firstCaller = pnpmAuditState == null
+    if (firstCaller) {
+        pnpmAuditState = 'RUNNING'
+    }
+
+    if (firstCaller) {
+        try {
+            stage("pnpm audit for ${name}") {
+                runAudit(config, javaMavenConfig, name)
+            }
+        } catch (Throwable e) {
+            // Release the builds waiting for the result, also when the audit is interrupted.
+            if (pnpmAuditState == 'RUNNING') {
+                pnpmAuditState = [failed: true, name: name]
+            }
+            throw e
+        }
+        return
+    }
+
+    waitUntil {
+        pnpmAuditState != 'RUNNING'
+    }
+    def result = pnpmAuditState
+    if (result.failed) {
+        currentBuild.result = 'FAILURE'
+        error "pnpm audit failed, see stage \"pnpm audit for ${result.name}\""
+    }
+}
+
+private void runAudit(config, javaMavenConfig, name)
+{
     def lockFiles = findFiles(glob: '**/pnpm-lock.yaml', excludes: '**/node_modules/**,**/target/**')
     if (lockFiles.size() == 0) {
+        pnpmAuditState = [failed: false, name: name]
         echoXWiki "No pnpm-lock.yaml file found, skipping the pnpm audit"
         return
     }
@@ -88,8 +133,10 @@ void call(config, javaMavenConfig, name = 'Default')
     }
 
     if (failures.isEmpty()) {
+        pnpmAuditState = [failed: false, name: name]
         echoXWiki "pnpm audit passed for all the pnpm-lock.yaml files"
     } else {
+        pnpmAuditState = [failed: true, name: name]
         for (def failure in failures) {
             echoXWiki "ERROR: ${failure}"
         }

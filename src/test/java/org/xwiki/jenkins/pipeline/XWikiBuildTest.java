@@ -179,7 +179,7 @@ class XWikiBuildTest extends BasePipelineTest
     }
 
     @Test
-    void pnpmAuditRunsBeforeTheBuildInEachCall()
+    void pnpmAuditStepIsCalledBeforeTheBuildInEachCall()
     {
         List<String> audits = new ArrayList<>();
         List<String> stages = registerBuildStubs(audits, false);
@@ -188,9 +188,9 @@ class XWikiBuildTest extends BasePipelineTest
         runXWikiBuild("Distribution", new HashMap<>());
 
         assertEquals(List.of("Main", "Distribution"), audits);
-        assertEquals(List.of("Preparation for Main", "pnpm audit for Main", "Build for Main", "Post Build for Main",
-            "Preparation for Distribution", "pnpm audit for Distribution", "Build for Distribution",
-            "Post Build for Distribution"), stages);
+        // The pnpmAudit step runs the audit only once per run and creates its own stage, see PnpmAuditTest.
+        assertEquals(List.of("Preparation for Main", "Build for Main", "Post Build for Main",
+            "Preparation for Distribution", "Build for Distribution", "Post Build for Distribution"), stages);
     }
 
     @Test
@@ -202,7 +202,7 @@ class XWikiBuildTest extends BasePipelineTest
         assertThrows(IllegalStateException.class, () -> runXWikiBuild("Main", new HashMap<>()));
 
         assertEquals(List.of("Main"), audits);
-        assertEquals(List.of("Preparation for Main", "pnpm audit for Main"), stages);
+        assertEquals(List.of("Preparation for Main"), stages);
     }
 
     @Test

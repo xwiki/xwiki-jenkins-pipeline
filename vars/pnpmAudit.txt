@@ -1,16 +1,29 @@
 Run `pnpm audit --audit-level=high` on every `pnpm-lock.yaml` file of the workspace (the ones in `node_modules` and
 `target` directories are ignored). Development dependencies are included. Nothing is done when there is no lockfile.
 
-The step is called by `xwikiBuild` in a `pnpm audit for <name>` stage, after the checkout and before the `Build`
-stage, in each `xwikiBuild` call. A failing audit sends a mail (unless `skipMail` is set) and stops the pipeline before
-the build, so vulnerable dependencies are not installed or executed. The audit only catches packages with a published
-advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
+The step is called by `xwikiBuild` after the checkout and before the `Build` stage. The audit runs once per pipeline
+run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit for <name>` stage, where `<name>` is the
+name of that build. The calls made while it runs (parallel branches) wait for its result, and the later calls reuse the
+result without running the audit again. Environment test jobs follow the same rule.
+
+A failing audit sends one mail (unless `skipMail` is set) and stops the pipeline before the build, so vulnerable
+dependencies are not installed or executed. The other calls stop with a short message that points to the stage holding
+the audit output, for example `pnpm audit failed, see stage "pnpm audit for Main"`, and send no mail. The audit only
+catches packages with a published advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
 
 Node and pnpm are installed in a `pnpm-audit` directory of the temporary directory of the workspace (`pwd(tmp: true)`)
 with the `install-node-and-pnpm` goal of the `frontend-maven-plugin`, using the `node.version` and `pnpm.version`
 properties of the pom. The audit fails when these properties are not defined.
 
-Projects can accept a known vulnerability with `pnpm.auditConfig.ignoreGhsas` in their `package.json`.
+To accept a false positive, run `pnpm audit --ignore GHSA-xxxx-xxxx-xxxx` with the pnpm version of the branch (the
+`pnpm.version` property of the pom), then commit the file it changes:
+
+* pnpm 10 and later store the ignore in `pnpm-workspace.yaml`, under `audit.ignore` (or the older
+  `auditConfig.ignoreGhsas`).
+* Older pnpm versions store it in `package.json`, under `pnpm.auditConfig`.
+
+Only advisories with a GHSA ID can be ignored. An unfixable advisory (no patched version exists) also fails the audit
+and needs its own explicit `--ignore`.
 
 Parameters:
 

@@ -23,6 +23,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -58,7 +64,17 @@ class PnpmAuditTest extends BasePipelineTest
 
     private final Map<String, Integer> statuses = new HashMap<>();
 
+    private final List<String> stages = new ArrayList<>();
+
     private Map<String, Object> currentBuild;
+
+    private Script script;
+
+    private Runnable onWait = () -> { };
+
+    private int waits;
+
+    private CountDownLatch auditStarted = new CountDownLatch(1);
 
     @BeforeEach
     @Override
@@ -70,6 +86,10 @@ class PnpmAuditTest extends BasePipelineTest
         this.mails.clear();
         this.lockFiles.clear();
         this.statuses.clear();
+        this.stages.clear();
+        this.script = null;
+        this.onWait = () -> { };
+        this.waits = 0;
         this.pomProperties.clear();
         this.pomProperties.put("node.version", "v24.21.0");
         this.pomProperties.put("pnpm.version", "11.28.4");
@@ -79,6 +99,25 @@ class PnpmAuditTest extends BasePipelineTest
 
         getHelper().registerAllowedMethod(method("echoXWiki", String.class),
             (Object message) -> this.messages.add(String.valueOf(message)));
+        getHelper().registerAllowedMethod(method("stage", String.class, Closure.class), new Closure<Void>(this)
+        {
+            public void doCall(String name, Closure<?> body)
+            {
+                PnpmAuditTest.this.stages.add(name);
+                body.call();
+            }
+        });
+        getHelper().registerAllowedMethod(method("waitUntil", Closure.class), new Closure<Void>(this)
+        {
+            public void doCall(Closure<?> condition) throws InterruptedException
+            {
+                while (!Boolean.TRUE.equals(condition.call())) {
+                    PnpmAuditTest.this.waits++;
+                    PnpmAuditTest.this.onWait.run();
+                    Thread.sleep(10);
+                }
+            }
+        });
         getHelper().registerAllowedMethod(method("pwd"), new Closure<String>(this)
         {
             public String doCall()
@@ -251,12 +290,160 @@ class PnpmAuditTest extends BasePipelineTest
             + "pnpm.version [null] properties must be defined in pom.xml"), this.messages.toString());
     }
 
+    @Test
+    void auditStageNamedAfterTheBuild()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+
+        pnpmAudit(new HashMap<>(), "Main");
+
+        assertEquals(List.of("pnpm audit for Main"), this.stages);
+    }
+
+    @Test
+    void laterCallReusesTheCachedResult()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+
+        pnpmAudit(new HashMap<>(), "Main");
+        int commands = this.shellCommands.size();
+        pnpmAudit(new HashMap<>(), "Distribution");
+
+        assertEquals(commands, this.shellCommands.size(), this.shellCommands.toString());
+        assertEquals(List.of("pnpm audit for Main"), this.stages);
+        assertEquals(0, this.waits);
+        assertEquals("SUCCESS", this.currentBuild.get("result"));
+    }
+
+    @Test
+    void laterCallWithoutLockFileReusesTheCachedResult()
+    {
+        pnpmAudit(new HashMap<>(), "Main");
+        this.lockFiles.add("pnpm-lock.yaml");
+        pnpmAudit(new HashMap<>(), "Distribution");
+
+        assertTrue(this.shellCommands.isEmpty(), this.shellCommands.toString());
+    }
+
+    @Test
+    void laterCallAfterFailureFailsWithoutSecondMail()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.statuses.put(":pnpm ", 1);
+        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Main"));
+        int commands = this.shellCommands.size();
+
+        IllegalStateException error =
+            assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
+
+        assertEquals("pnpm audit failed, see stage \"pnpm audit for Main\"", error.getMessage());
+        assertEquals(commands, this.shellCommands.size());
+        assertEquals(List.of("ERROR:Main"), this.mails);
+        assertEquals("FAILURE", this.currentBuild.get("result"));
+    }
+
+    @Test
+    void concurrentCallsRunTheAuditOnce() throws Exception
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        CountDownLatch release = blockTheAuditUntilTheSecondCallWaits();
+
+        Future<?> first = startInBackground("Main");
+        assertTrue(this.auditStarted.await(10, TimeUnit.SECONDS));
+        pnpmAudit(new HashMap<>(), "Distribution");
+        first.get(10, TimeUnit.SECONDS);
+
+        assertEquals(0, release.getCount());
+        assertTrue(this.waits > 0);
+        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count(),
+            this.shellCommands.toString());
+        assertEquals(List.of("pnpm audit for Main"), this.stages);
+        assertTrue(this.mails.isEmpty());
+        assertEquals("SUCCESS", this.currentBuild.get("result"));
+    }
+
+    @Test
+    void concurrentCallFailsWithAPointerToTheAuditStage() throws Exception
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.statuses.put(":pnpm ", 1);
+        blockTheAuditUntilTheSecondCallWaits();
+
+        Future<?> first = startInBackground("Main");
+        assertTrue(this.auditStarted.await(10, TimeUnit.SECONDS));
+        IllegalStateException error =
+            assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
+        ExecutionException firstError = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+
+        assertEquals("pnpm audit failed, see stage \"pnpm audit for Main\"", error.getMessage());
+        assertTrue(firstError.getCause().getMessage().startsWith("pnpm audit failed: pnpm audit failed for "),
+            firstError.getCause().getMessage());
+        assertEquals(List.of("ERROR:Main"), this.mails);
+        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
+    }
+
+    private CountDownLatch blockTheAuditUntilTheSecondCallWaits()
+    {
+        CountDownLatch release = new CountDownLatch(1);
+        this.auditStarted = new CountDownLatch(1);
+        getHelper().registerAllowedMethod(method("sh", Map.class), (Object arg) -> {
+            Map<?, ?> parameters = (Map<?, ?>) arg;
+            String command = String.valueOf(parameters.get("script"));
+            this.shellCommands.add(command);
+            if (parameters.get("returnStdout") == Boolean.TRUE) {
+                return this.pomProperties.getOrDefault(command.replaceAll(".*-Dexpression=(\\S+) .*", "$1"),
+                    "null object or invalid expression");
+            }
+            if (command.contains(":pnpm ")) {
+                this.auditStarted.countDown();
+                awaitQuietly(release);
+            }
+            return this.statuses.entrySet().stream().filter(entry -> command.contains(entry.getKey()))
+                .map(Map.Entry::getValue).findFirst().orElse(0);
+        });
+        this.onWait = release::countDown;
+        // Load the script before starting the threads.
+        loadAuditScript();
+        return release;
+    }
+
+    private static void awaitQuietly(CountDownLatch latch)
+    {
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private Future<?> startInBackground(String name)
+    {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            return executor.submit(() -> pnpmAudit(new HashMap<>(), name));
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    private Script loadAuditScript()
+    {
+        if (this.script == null) {
+            this.script = loadScript("vars/pnpmAudit.groovy");
+        }
+        return this.script;
+    }
+
     private void pnpmAudit(Map<String, Object> config)
+    {
+        pnpmAudit(config, "Default");
+    }
+
+    private void pnpmAudit(Map<String, Object> config, String name)
     {
         Map<String, Object> javaMavenConfig = new HashMap<>();
         javaMavenConfig.put("jdk", "java21");
         javaMavenConfig.put("mavenOpts", "-Xmx1920m");
-        Script script = loadScript("vars/pnpmAudit.groovy");
-        script.invokeMethod("call", new Object[] { config, javaMavenConfig, "Default" });
+        loadAuditScript().invokeMethod("call", new Object[] { config, javaMavenConfig, name });
     }
 }
