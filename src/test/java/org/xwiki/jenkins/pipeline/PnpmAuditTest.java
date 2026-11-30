@@ -297,7 +297,8 @@ class PnpmAuditTest extends BasePipelineTest
 
         pnpmAudit(new HashMap<>(), "Main");
 
-        assertEquals(List.of("pnpm audit for Main"), this.stages);
+        assertEquals(List.of("pnpm audit"), this.stages);
+        assertTrue(this.messages.contains("Running the pnpm audit for build Main"), this.messages.toString());
     }
 
     @Test
@@ -310,7 +311,7 @@ class PnpmAuditTest extends BasePipelineTest
         pnpmAudit(new HashMap<>(), "Distribution");
 
         assertEquals(commands, this.shellCommands.size(), this.shellCommands.toString());
-        assertEquals(List.of("pnpm audit for Main"), this.stages);
+        assertEquals(List.of("pnpm audit"), this.stages);
         assertEquals(0, this.waits);
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
@@ -336,7 +337,7 @@ class PnpmAuditTest extends BasePipelineTest
         IllegalStateException error =
             assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
 
-        assertEquals("pnpm audit failed, see stage \"pnpm audit for Main\"", error.getMessage());
+        assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
         assertEquals(commands, this.shellCommands.size());
         assertEquals(List.of("ERROR:Main"), this.mails);
         assertEquals("FAILURE", this.currentBuild.get("result"));
@@ -357,7 +358,7 @@ class PnpmAuditTest extends BasePipelineTest
         assertTrue(this.waits > 0);
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count(),
             this.shellCommands.toString());
-        assertEquals(List.of("pnpm audit for Main"), this.stages);
+        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.stages);
         assertTrue(this.mails.isEmpty());
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
@@ -375,9 +376,10 @@ class PnpmAuditTest extends BasePipelineTest
             assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
         ExecutionException firstError = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
 
-        assertEquals("pnpm audit failed, see stage \"pnpm audit for Main\"", error.getMessage());
+        assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
         assertTrue(firstError.getCause().getMessage().startsWith("pnpm audit failed: pnpm audit failed for "),
             firstError.getCause().getMessage());
+        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.stages);
         assertEquals(List.of("ERROR:Main"), this.mails);
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
     }

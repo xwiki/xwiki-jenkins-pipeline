@@ -30,10 +30,10 @@ import groovy.transform.Field
 
 /**
  * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run. The first build to call
- * this step runs the audit in a {@code pnpm audit for <name>} stage. The builds called while it runs wait for its
- * result, and the later builds reuse it. Node and pnpm are installed in the temporary directory of the workspace
- * with the frontend-maven-plugin, using the {@code node.version} and {@code pnpm.version} properties of the pom. A
- * failing audit sends a mail and stops the pipeline.
+ * this step runs the audit in a {@code pnpm audit} stage. The builds called while it runs wait for its result in a
+ * {@code Wait for pnpm audit} stage, and the later builds reuse it. Node and pnpm are installed in the temporary
+ * directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and {@code pnpm.version}
+ * properties of the pom. A failing audit sends a mail and stops the pipeline.
  *
  * @param config the configuration map passed to the {@code xwikiBuild} step
  * @param javaMavenConfig the result of {@code configureJavaTool}
@@ -50,7 +50,8 @@ void call(config, javaMavenConfig, name = 'Default')
 
     if (firstCaller) {
         try {
-            stage("pnpm audit for ${name}") {
+            stage('pnpm audit') {
+                echoXWiki "Running the pnpm audit for build ${name}"
                 runAudit(config, javaMavenConfig, name)
             }
         } catch (Throwable e) {
@@ -63,13 +64,17 @@ void call(config, javaMavenConfig, name = 'Default')
         return
     }
 
-    waitUntil {
-        pnpmAuditState != 'RUNNING'
+    if (pnpmAuditState == 'RUNNING') {
+        stage('Wait for pnpm audit') {
+            waitUntil {
+                pnpmAuditState != 'RUNNING'
+            }
+        }
     }
     def result = pnpmAuditState
     if (result.failed) {
         currentBuild.result = 'FAILURE'
-        error "pnpm audit failed, see stage \"pnpm audit for ${result.name}\""
+        error "pnpm audit failed, see stage \"pnpm audit\""
     }
 }
 

@@ -2,13 +2,13 @@ Run `pnpm audit --audit-level=high` on every `pnpm-lock.yaml` file of the worksp
 `target` directories are ignored). Development dependencies are included. Nothing is done when there is no lockfile.
 
 The step is called by `xwikiBuild` after the checkout and before the `Build` stage. The audit runs once per pipeline
-run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit for <name>` stage, where `<name>` is the
-name of that build. The calls made while it runs (parallel branches) wait for its result, and the later calls reuse the
-result without running the audit again. Environment test jobs follow the same rule.
+run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit` stage and logs the name of its build. The
+calls made while it runs (parallel branches) wait for its result in a `Wait for pnpm audit` stage, which shows the
+waiting time. The later calls reuse the result without running the audit again and create no stage. Environment test jobs follow the same rule.
 
 A failing audit sends one mail (unless `skipMail` is set) and stops the pipeline before the build, so vulnerable
 dependencies are not installed or executed. The other calls stop with a short message that points to the stage holding
-the audit output, for example `pnpm audit failed, see stage "pnpm audit for Main"`, and send no mail. The audit only
+the audit output, for example `pnpm audit failed, see stage "pnpm audit"`, and send no mail. The audit only
 catches packages with a published advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
 
 Node and pnpm are installed in a `pnpm-audit` directory of the temporary directory of the workspace (`pwd(tmp: true)`)
