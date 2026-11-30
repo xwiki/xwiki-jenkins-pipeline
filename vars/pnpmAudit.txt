@@ -4,7 +4,8 @@ Run `pnpm audit --audit-level=high` on every `pnpm-lock.yaml` file of the worksp
 The step is called by `xwikiBuild` after the checkout and before the `Build` stage. The audit runs once per pipeline
 run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit` stage and logs the name of its build. The
 calls made while it runs (parallel branches) wait for its result in a `Wait for pnpm audit` stage, which shows the
-waiting time. The later calls reuse the result without running the audit again and create no stage. Environment test jobs follow the same rule.
+waiting time. The later calls reuse the result without running the audit again and create no stage. Environment test
+jobs follow the same rule.
 
 The audit is defined by the first call of the run: its workspace (so its lockfiles), its `config` (`pom`, `mavenTool`,
 `skipMail`) and its Java configuration are used for the whole run, and its build name goes in the mail subject. The
@@ -13,8 +14,8 @@ builds of a run check out the same commit.
 
 A failing audit sends one mail (unless `skipMail` is set) and stops the pipeline before the build, so vulnerable
 dependencies are not installed or executed. The other calls stop with a short message that points to the stage holding
-the audit output, for example `pnpm audit failed, see stage "pnpm audit"`, and send no mail. The audit only
-catches packages with a published advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
+the audit output, for example `pnpm audit failed, see stage "pnpm audit"`, and send no mail. The audit only catches
+packages with a published advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
 
 Node and pnpm are installed in a `pnpm-audit` directory of the temporary directory of the workspace (`pwd(tmp: true)`)
 with the `install-node-and-pnpm` goal of the `frontend-maven-plugin`, using the `node.version` and `pnpm.version`
@@ -34,7 +35,7 @@ and needs its own ignore entry, added as described above.
 
 Parameters:
 
-* `config`: The configuration map that is passed to the `xwikiBuild` step. Specifically `config.pom`,
-  `config.mavenTool` and `config.skipMail` are read (if they exist)
+* `config`: The configuration map that is passed to the `xwikiBuild` step. Specifically `config.pom`, `config.mavenTool`
+  and `config.skipMail` are read (if they exist)
 * `javaMavenConfig`: The result of `configureJavaTool`, used to run Maven
 * `name`: The name of the build, used in the mail subject
