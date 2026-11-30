@@ -30,7 +30,7 @@ To accept a false positive, add the GHSA ID of the advisory to the audit configu
 * pnpm 9: the `--ignore` option does not exist. Add the ID by hand to `pnpm.auditConfig.ignoreGhsas` in `package.json`.
 
 Only advisories with a GHSA ID can be ignored. An unfixable advisory (no patched version exists) also fails the audit
-and needs its own explicit `--ignore`.
+and needs its own ignore entry, added as described above.
 
 Parameters:
 
