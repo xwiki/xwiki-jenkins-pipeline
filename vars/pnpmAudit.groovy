@@ -34,7 +34,7 @@ import groovy.transform.Field
  * this step runs the audit in a {@code pnpm audit} stage. The builds called while it runs wait for its result in a
  * {@code Wait for pnpm audit} stage, and the later builds reuse it. Node and pnpm are installed in the temporary
  * directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and {@code pnpm.version}
- * properties of the pom. A failing audit sends a mail and stops the pipeline.
+ * properties and the frontend-maven-plugin version of the effective pom. A failing audit sends a mail and stops the pipeline.
  *
  * @param config the configuration map passed to the {@code xwikiBuild} step
  * @param javaMavenConfig the result of {@code configureJavaTool}
@@ -88,11 +88,13 @@ private void runAudit(config, javaMavenConfig, name)
         return
     }
 
-    // Same as the webjar-node lifecycle: the version comes from the pluginManagement of the project.
     def plugin = 'com.github.eirslett:frontend-maven-plugin'
     def pomFile = config.pom ?: 'pom.xml'
     def installDirectory = "${pwd(tmp: true)}/pnpm-audit"
+    def effectivePomFile = "${installDirectory}/effective-pom.xml"
+    def auditPomFile = "${installDirectory}/pom.xml"
     def quotedPom = shellQuote(pomFile)
+    def quotedAuditPom = shellQuote(auditPomFile)
     def quotedInstallDirectory = shellQuote(installDirectory)
     def mavenTool = config.mavenTool?.trim() ?: ''
     def failures = []
@@ -108,14 +110,19 @@ private void runAudit(config, javaMavenConfig, name)
                 junitPublisher(disabled: true)
             ])
             {
-                def nodeVersion = getPomProperty(pomFile, 'node.version')
-                def pnpmVersion = getPomProperty(pomFile, 'pnpm.version')
+                sh script: "mvn -f ${quotedPom} -N -q help:effective-pom -Doutput=${shellQuote(effectivePomFile)}"
+                def effectivePom = readMavenPom file: effectivePomFile
+                def nodeVersion = effectivePom.properties['node.version']
+                def pnpmVersion = effectivePom.properties['pnpm.version']
                 if (!nodeVersion || !pnpmVersion) {
                     failures.add("Cannot run the pnpm audit: the node.version [${nodeVersion}] and pnpm.version " +
                         "[${pnpmVersion}] properties must be defined in ${pomFile}")
                 } else {
+                    // The audit runs against a standalone pom since the plugin configuration of the project (working
+                    // directory, install directory, skip) would override the arguments of the audit.
+                    writeFile file: auditPomFile, text: auditPom(getPluginVersion(effectivePom))
                     echoXWiki "Installing Node [${nodeVersion}] and pnpm [${pnpmVersion}] in ${installDirectory}"
-                    def installStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress ${plugin}:" +
+                    def installStatus = sh script: "mvn -f ${quotedAuditPom} -N --no-transfer-progress ${plugin}:" +
                         "install-node-and-pnpm -DinstallDirectory=${quotedInstallDirectory} " +
                         "-DnodeVersion=${nodeVersion} " +
                         "-DpnpmVersion=${pnpmVersion}", returnStatus: true
@@ -128,7 +135,7 @@ private void runAudit(config, javaMavenConfig, name)
                             def directory = lockFile.path.contains('/') ?
                                 lockFile.path.substring(0, lockFile.path.lastIndexOf('/')) : '.'
                             echoXWiki "Running pnpm audit for ${lockFile.path}"
-                            def auditStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress " +
+                            def auditStatus = sh script: "mvn -f ${quotedAuditPom} -N --no-transfer-progress " +
                                 "${plugin}:pnpm " +
                                 "-DinstallDirectory=${quotedInstallDirectory} " +
                                 "-DworkingDirectory=${shellQuote(pwd() + '/' + directory)} " +
@@ -165,12 +172,38 @@ private void runAudit(config, javaMavenConfig, name)
     }
 }
 
-private def getPomProperty(pomFile, property)
+// Same as the webjar-node lifecycle: the version comes from the plugins or the pluginManagement of the project.
+private def getPluginVersion(effectivePom)
 {
-    def value = sh(script: "mvn -f ${shellQuote(pomFile)} -N help:evaluate -Dexpression=${property} -q -DforceStdout",
-        returnStdout: true).trim()
-    // Maven prints this message when the property is not defined.
-    return value == '' || value.startsWith('null object') ? null : value
+    def candidates = (effectivePom.build?.plugins ?: []) + (effectivePom.build?.pluginManagement?.plugins ?: [])
+    for (def candidate in candidates) {
+        if (candidate.groupId == 'com.github.eirslett' && candidate.artifactId == 'frontend-maven-plugin'
+            && candidate.version)
+        {
+            return candidate.version
+        }
+    }
+    return null
+}
+
+private String auditPom(version)
+{
+    return '''<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.xwiki.jenkins</groupId>
+  <artifactId>pnpm-audit</artifactId>
+  <version>1.0</version>
+  <packaging>pom</packaging>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>com.github.eirslett</groupId>
+        <artifactId>frontend-maven-plugin</artifactId>
+''' + (version ? "        <version>${version}</version>\n" : '') + '''      </plugin>
+    </plugins>
+  </build>
+</project>
+'''
 }
 
 // Single-quote a value for the shell: the paths come from the repository, which is not trusted.
