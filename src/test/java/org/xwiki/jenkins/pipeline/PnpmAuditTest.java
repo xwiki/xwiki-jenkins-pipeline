@@ -40,6 +40,7 @@ import groovy.lang.Script;
 
 import static com.lesfurets.jenkins.unit.MethodSignature.method;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,6 +69,12 @@ class PnpmAuditTest extends BasePipelineTest
 
     private final List<String> failedStages = new ArrayList<>();
 
+    private final List<String> mavenOptsSeenByMaven = new ArrayList<>();
+
+    private final List<Object> mavenOptsPassedToMaven = new ArrayList<>();
+
+    private final Map<String, Object> env = new HashMap<>();
+
     private Map<String, Object> currentBuild;
 
     private Script script;
@@ -90,6 +97,10 @@ class PnpmAuditTest extends BasePipelineTest
         this.statuses.clear();
         this.stages.clear();
         this.failedStages.clear();
+        this.mavenOptsSeenByMaven.clear();
+        this.mavenOptsPassedToMaven.clear();
+        this.env.clear();
+        getBinding().setVariable("env", this.env);
         this.script = null;
         this.onWait = () -> { };
         this.waits = 0;
@@ -142,10 +153,28 @@ class PnpmAuditTest extends BasePipelineTest
             this.lockFiles.forEach(path -> foundFiles.add(Map.of("path", path)));
             return foundFiles;
         });
+        // The default withEnv of the test helper doesn't restore the previous values like the real step does.
+        getHelper().registerAllowedMethod(method("withEnv", List.class, Closure.class), new Closure<Void>(this)
+        {
+            public void doCall(List<String> variables, Closure<?> body)
+            {
+                Map<String, Object> previous = new HashMap<>(PnpmAuditTest.this.env);
+                variables.forEach(variable -> PnpmAuditTest.this.env.put(variable.substring(0, variable.indexOf('=')),
+                    variable.substring(variable.indexOf('=') + 1)));
+                try {
+                    body.call();
+                } finally {
+                    PnpmAuditTest.this.env.clear();
+                    PnpmAuditTest.this.env.putAll(previous);
+                }
+            }
+        });
         getHelper().registerAllowedMethod(method("withMaven", Map.class, Closure.class), new Closure<Void>(this)
         {
             public void doCall(Map<?, ?> arguments, Closure<?> body)
             {
+                PnpmAuditTest.this.mavenOptsPassedToMaven.add(arguments.get("mavenOpts"));
+                PnpmAuditTest.this.mavenOptsSeenByMaven.add(String.valueOf(PnpmAuditTest.this.env.get("MAVEN_OPTS")));
                 body.call();
             }
         });
@@ -203,6 +232,31 @@ class PnpmAuditTest extends BasePipelineTest
             + "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", this.shellCommands.get(3));
         assertEquals("SUCCESS", this.currentBuild.get("result"));
         assertTrue(this.mails.isEmpty());
+    }
+
+    @Test
+    void agentMavenOptsAreNotInheritedByTheAudit()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.env.put("MAVEN_OPTS", "-XX:MaxPermSize=512m");
+
+        pnpmAudit(new HashMap<>());
+
+        assertEquals(List.of("-Xmx1920m"), this.mavenOptsPassedToMaven);
+        assertEquals(List.of(""), this.mavenOptsSeenByMaven);
+        assertEquals("-XX:MaxPermSize=512m", this.env.get("MAVEN_OPTS"));
+        assertEquals("SUCCESS", this.currentBuild.get("result"));
+    }
+
+    @Test
+    void mavenOptsAreNotSetOutsideTheAudit()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+
+        pnpmAudit(new HashMap<>());
+
+        assertEquals(List.of(""), this.mavenOptsSeenByMaven);
+        assertFalse(this.env.containsKey("MAVEN_OPTS"), this.env.toString());
     }
 
     @Test
