@@ -97,39 +97,46 @@ private void runAudit(config, javaMavenConfig, name)
     def mavenTool = config.mavenTool?.trim() ?: ''
     def failures = []
     try {
-        withMaven(maven: mavenTool, jdk: javaMavenConfig.jdk, mavenOpts: javaMavenConfig.mavenOpts, options: [
-            artifactsPublisher(disabled: true),
-            dependenciesFingerprintPublisher(disabled: true),
-            invokerPublisher(disabled: true),
-            junitPublisher(disabled: true)
-        ])
-        {
-            def nodeVersion = getPomProperty(pomFile, 'node.version')
-            def pnpmVersion = getPomProperty(pomFile, 'pnpm.version')
-            if (!nodeVersion || !pnpmVersion) {
-                failures.add("Cannot run the pnpm audit: the node.version [${nodeVersion}] and pnpm.version " +
-                    "[${pnpmVersion}] properties must be defined in ${pomFile}")
-            } else {
-                echoXWiki "Installing Node [${nodeVersion}] and pnpm [${pnpmVersion}] in ${installDirectory}"
-                def installStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress ${plugin}:" +
-                    "install-node-and-pnpm -DinstallDirectory=${quotedInstallDirectory} -DnodeVersion=${nodeVersion} " +
-                    "-DpnpmVersion=${pnpmVersion}", returnStatus: true
-                if (installStatus != 0) {
-                    failures.add("Cannot run the pnpm audit: failed to install Node and pnpm (exit code " +
-                        "${installStatus})")
+        // Note: withMaven is concatenating any passed "mavenOpts" with env.MAVEN_OPTS. Thus in order to fully
+        // control the maven options used (the agent may define some that the selected Java rejects, e.g.
+        // -XX:MaxPermSize on Java 17) we set MAVEN_OPTS to empty, only for the audit.
+        withEnv(['MAVEN_OPTS=']) {
+            withMaven(maven: mavenTool, jdk: javaMavenConfig.jdk, mavenOpts: javaMavenConfig.mavenOpts, options: [
+                artifactsPublisher(disabled: true),
+                dependenciesFingerprintPublisher(disabled: true),
+                invokerPublisher(disabled: true),
+                junitPublisher(disabled: true)
+            ])
+            {
+                def nodeVersion = getPomProperty(pomFile, 'node.version')
+                def pnpmVersion = getPomProperty(pomFile, 'pnpm.version')
+                if (!nodeVersion || !pnpmVersion) {
+                    failures.add("Cannot run the pnpm audit: the node.version [${nodeVersion}] and pnpm.version " +
+                        "[${pnpmVersion}] properties must be defined in ${pomFile}")
                 } else {
-                    // Note: don't use each() since it leads to unserializable exceptions
-                    for (def lockFile in lockFiles) {
-                        def directory = lockFile.path.contains('/') ?
-                            lockFile.path.substring(0, lockFile.path.lastIndexOf('/')) : '.'
-                        echoXWiki "Running pnpm audit for ${lockFile.path}"
-                        def auditStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress ${plugin}:pnpm " +
-                            "-DinstallDirectory=${quotedInstallDirectory} " +
-                            "-DworkingDirectory=${shellQuote(pwd() + '/' + directory)} " +
-                            "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", returnStatus: true
-                        if (auditStatus != 0) {
-                            failures.add("pnpm audit failed for ${lockFile.path} (exit code ${auditStatus}), see " +
-                                "the audit output above")
+                    echoXWiki "Installing Node [${nodeVersion}] and pnpm [${pnpmVersion}] in ${installDirectory}"
+                    def installStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress ${plugin}:" +
+                        "install-node-and-pnpm -DinstallDirectory=${quotedInstallDirectory} " +
+                        "-DnodeVersion=${nodeVersion} " +
+                        "-DpnpmVersion=${pnpmVersion}", returnStatus: true
+                    if (installStatus != 0) {
+                        failures.add("Cannot run the pnpm audit: failed to install Node and pnpm (exit code " +
+                            "${installStatus})")
+                    } else {
+                        // Note: don't use each() since it leads to unserializable exceptions
+                        for (def lockFile in lockFiles) {
+                            def directory = lockFile.path.contains('/') ?
+                                lockFile.path.substring(0, lockFile.path.lastIndexOf('/')) : '.'
+                            echoXWiki "Running pnpm audit for ${lockFile.path}"
+                            def auditStatus = sh script: "mvn -f ${quotedPom} -N --no-transfer-progress " +
+                                "${plugin}:pnpm " +
+                                "-DinstallDirectory=${quotedInstallDirectory} " +
+                                "-DworkingDirectory=${shellQuote(pwd() + '/' + directory)} " +
+                                "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", returnStatus: true
+                            if (auditStatus != 0) {
+                                failures.add("pnpm audit failed for ${lockFile.path} (exit code ${auditStatus}), see " +
+                                    "the audit output above")
+                            }
                         }
                     }
                 }
