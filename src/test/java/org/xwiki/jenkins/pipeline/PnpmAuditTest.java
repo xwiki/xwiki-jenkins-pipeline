@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -62,6 +63,12 @@ class PnpmAuditTest extends BasePipelineTest
     private final List<String> lockFiles = new ArrayList<>();
 
     private final Map<String, String> pomProperties = new HashMap<>();
+
+    private final List<Map<String, String>> plugins = new ArrayList<>();
+
+    private final List<Map<String, String>> managedPlugins = new ArrayList<>();
+
+    private final Map<String, String> writtenFiles = new HashMap<>();
 
     private final Map<String, Integer> statuses = new HashMap<>();
 
@@ -105,6 +112,9 @@ class PnpmAuditTest extends BasePipelineTest
         this.onWait = () -> { };
         this.waits = 0;
         this.pomProperties.clear();
+        this.plugins.clear();
+        this.managedPlugins.clear();
+        this.writtenFiles.clear();
         this.pomProperties.put("node.version", "v24.21.0");
         this.pomProperties.put("pnpm.version", "11.28.4");
         this.currentBuild = new HashMap<>();
@@ -182,6 +192,16 @@ class PnpmAuditTest extends BasePipelineTest
             "junitPublisher")) {
             getHelper().registerAllowedMethod(method(publisher, Map.class), (Object arg) -> publisher);
         }
+        getHelper().registerAllowedMethod(method("readMavenPom", Map.class), (Object arg) -> {
+            Properties properties = new Properties();
+            properties.putAll(this.pomProperties);
+            return Map.of("properties", properties, "build",
+                Map.of("plugins", this.plugins, "pluginManagement", Map.of("plugins", this.managedPlugins)));
+        });
+        getHelper().registerAllowedMethod(method("writeFile", Map.class), (Object arg) -> {
+            Map<?, ?> parameters = (Map<?, ?>) arg;
+            this.writtenFiles.put(String.valueOf(parameters.get("file")), String.valueOf(parameters.get("text")));
+        });
         getHelper().registerAllowedMethod(method("sendMail", String.class, String.class), new Closure<Void>(this)
         {
             public void doCall(String status, String name)
@@ -193,10 +213,6 @@ class PnpmAuditTest extends BasePipelineTest
             Map<?, ?> parameters = (Map<?, ?>) arg;
             String command = String.valueOf(parameters.get("script"));
             this.shellCommands.add(command);
-            if (parameters.get("returnStdout") == Boolean.TRUE) {
-                return this.pomProperties.getOrDefault(command.replaceAll(".*-Dexpression=(\\S+) .*", "$1"),
-                    "null object or invalid expression");
-            }
             return this.statuses.entrySet().stream().filter(entry -> command.contains(entry.getKey()))
                 .map(Map.Entry::getValue).findFirst().orElse(0);
         });
@@ -219,17 +235,15 @@ class PnpmAuditTest extends BasePipelineTest
 
         pnpmAudit(new HashMap<>());
 
-        assertEquals(4, this.shellCommands.size(), this.shellCommands.toString());
-        assertEquals("mvn -f 'pom.xml' -N help:evaluate -Dexpression=node.version -q -DforceStdout",
+        assertEquals(3, this.shellCommands.size(), this.shellCommands.toString());
+        assertEquals("mvn -f 'pom.xml' -N -q help:effective-pom -Doutput='/ws@tmp/pnpm-audit/effective-pom.xml'",
             this.shellCommands.get(0));
-        assertEquals("mvn -f 'pom.xml' -N help:evaluate -Dexpression=pnpm.version -q -DforceStdout",
-            this.shellCommands.get(1));
-        assertEquals("mvn -f 'pom.xml' -N --no-transfer-progress " + PLUGIN + ":install-node-and-pnpm "
-            + "-DinstallDirectory='/ws@tmp/pnpm-audit' -DnodeVersion=v24.21.0 -DpnpmVersion=11.28.4",
-            this.shellCommands.get(2));
-        assertEquals("mvn -f 'pom.xml' -N --no-transfer-progress " + PLUGIN + ":pnpm "
+        assertEquals("mvn -f '/ws@tmp/pnpm-audit/pom.xml' -N --no-transfer-progress " + PLUGIN
+            + ":install-node-and-pnpm -DinstallDirectory='/ws@tmp/pnpm-audit' -DnodeVersion=v24.21.0 "
+            + "-DpnpmVersion=11.28.4", this.shellCommands.get(1));
+        assertEquals("mvn -f '/ws@tmp/pnpm-audit/pom.xml' -N --no-transfer-progress " + PLUGIN + ":pnpm "
             + "-DinstallDirectory='/ws@tmp/pnpm-audit' -DworkingDirectory='/ws/.' "
-            + "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", this.shellCommands.get(3));
+            + "'-Dfrontend.pnpm.arguments=audit --audit-level=high'", this.shellCommands.get(2));
         assertEquals("SUCCESS", this.currentBuild.get("result"));
         assertTrue(this.mails.isEmpty());
     }
@@ -267,12 +281,12 @@ class PnpmAuditTest extends BasePipelineTest
 
         pnpmAudit(new HashMap<>());
 
-        // The versions are read once, Node and pnpm are installed once, and each lockfile is audited from its own
+        // The effective pom is read once, Node and pnpm are installed once, and each lockfile is audited from its own
         // directory.
-        assertEquals(5, this.shellCommands.size(), this.shellCommands.toString());
+        assertEquals(4, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":install-node")).count());
-        assertTrue(this.shellCommands.get(3).contains("-DworkingDirectory='/ws/.' "));
-        assertTrue(this.shellCommands.get(4).contains("-DworkingDirectory='/ws/module/sub' "));
+        assertTrue(this.shellCommands.get(2).contains("-DworkingDirectory='/ws/.' "));
+        assertTrue(this.shellCommands.get(3).contains("-DworkingDirectory='/ws/module/sub' "));
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
 
@@ -285,7 +299,71 @@ class PnpmAuditTest extends BasePipelineTest
         config.put("pom", "other/pom.xml");
         pnpmAudit(config);
 
-        assertTrue(this.shellCommands.stream().allMatch(command -> command.startsWith("mvn -f 'other/pom.xml' ")),
+        // Only the project pom is read from the project, the audit itself runs on the generated pom.
+        assertTrue(this.shellCommands.get(0).startsWith("mvn -f 'other/pom.xml' "), this.shellCommands.toString());
+        assertTrue(this.shellCommands.stream().skip(1)
+            .allMatch(command -> command.startsWith("mvn -f '/ws@tmp/pnpm-audit/pom.xml' ")),
+            this.shellCommands.toString());
+    }
+
+    @Test
+    void generatedPomHasThePluginVersionOfThePluginManagement()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.managedPlugins.add(Map.of("groupId", "org.other", "artifactId", "frontend-maven-plugin", "version", "9"));
+        this.managedPlugins.add(frontendPlugin("2.0.2"));
+
+        pnpmAudit(new HashMap<>());
+
+        String pom = this.writtenFiles.get("/ws@tmp/pnpm-audit/pom.xml");
+        assertTrue(pom.contains("<version>2.0.2</version>"), pom);
+        assertFalse(pom.contains("<version>9</version>"), pom);
+    }
+
+    @Test
+    void generatedPomHasThePluginVersionOfThePlugins()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.plugins.add(frontendPlugin("2.0.3"));
+        this.managedPlugins.add(frontendPlugin("2.0.2"));
+
+        pnpmAudit(new HashMap<>());
+
+        String pom = this.writtenFiles.get("/ws@tmp/pnpm-audit/pom.xml");
+        assertTrue(pom.contains("<version>2.0.3</version>"), pom);
+        assertFalse(pom.contains("2.0.2"), pom);
+    }
+
+    @Test
+    void generatedPomHasNoVersionWhenTheProjectDoesNotDeclareThePlugin()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+
+        pnpmAudit(new HashMap<>());
+
+        String pom = this.writtenFiles.get("/ws@tmp/pnpm-audit/pom.xml");
+        assertTrue(pom.contains("<artifactId>frontend-maven-plugin</artifactId>"), pom);
+        assertFalse(pom.contains("<version>2"), pom);
+        assertEquals(1, pom.split("<version>", -1).length - 1, pom);
+    }
+
+    @Test
+    void projectPluginConfigurationDoesNotReachTheGeneratedPom()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        Map<String, String> configured = new HashMap<>(frontendPlugin("2.0.2"));
+        configured.put("configuration", "<workingDirectory>${basedir}/src/test/node</workingDirectory>"
+            + "<installDirectory>${project.build.directory}</installDirectory><skip>true</skip>");
+        this.managedPlugins.add(configured);
+
+        pnpmAudit(new HashMap<>());
+
+        String pom = this.writtenFiles.get("/ws@tmp/pnpm-audit/pom.xml");
+        assertFalse(pom.contains("configuration"), pom);
+        assertFalse(pom.contains("workingDirectory"), pom);
+        assertFalse(pom.contains("installDirectory"), pom);
+        assertFalse(pom.contains("skip"), pom);
+        assertTrue(this.shellCommands.stream().skip(1).noneMatch(command -> command.contains("'pom.xml'")),
             this.shellCommands.toString());
     }
 
@@ -301,7 +379,7 @@ class PnpmAuditTest extends BasePipelineTest
         // The other lockfile is still audited before the pipeline is stopped.
         assertEquals("pnpm audit failed: pnpm audit failed for module/pnpm-lock.yaml (exit code 1), see the audit "
             + "output above", error.getMessage());
-        assertEquals(5, this.shellCommands.size(), this.shellCommands.toString());
+        assertEquals(4, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals("FAILURE", this.currentBuild.get("result"));
         assertEquals(List.of("ERROR:Default"), this.mails);
         assertTrue(this.messages.contains("ERROR: pnpm audit failed for module/pnpm-lock.yaml (exit code 1), see the "
@@ -330,7 +408,7 @@ class PnpmAuditTest extends BasePipelineTest
 
         assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
 
-        assertEquals(3, this.shellCommands.size(), this.shellCommands.toString());
+        assertEquals(2, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals("FAILURE", this.currentBuild.get("result"));
         assertEquals(List.of("ERROR:Default"), this.mails);
     }
@@ -522,10 +600,6 @@ class PnpmAuditTest extends BasePipelineTest
             Map<?, ?> parameters = (Map<?, ?>) arg;
             String command = String.valueOf(parameters.get("script"));
             this.shellCommands.add(command);
-            if (parameters.get("returnStdout") == Boolean.TRUE) {
-                return this.pomProperties.getOrDefault(command.replaceAll(".*-Dexpression=(\\S+) .*", "$1"),
-                    "null object or invalid expression");
-            }
             if (command.contains(":pnpm ")) {
                 this.auditStarted.countDown();
                 awaitQuietly(release);
@@ -537,6 +611,11 @@ class PnpmAuditTest extends BasePipelineTest
         // Load the script before starting the threads.
         loadAuditScript();
         return release;
+    }
+
+    private static Map<String, String> frontendPlugin(String version)
+    {
+        return Map.of("groupId", "com.github.eirslett", "artifactId", "frontend-maven-plugin", "version", version);
     }
 
     private static Throwable rootCause(Throwable error)
