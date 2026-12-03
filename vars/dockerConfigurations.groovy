@@ -38,8 +38,11 @@ def call(configurationName)
         'mariadb' : [ 'latest' : 'latest', 'lts' : 'lts' ],
         // postgresql images don't have the concept of 'lts', we are considering the previous major version to serve this purpose
         'postgresql' : [ 'latest' : 'latest', 'lts' : '17' ],
-        // TODO: Find a more recent version of Oracle
-        'oracle' : [ 'latest' : '19.3.0-se2' ]
+        // Oracle Database Free images (gvenzl/oracle-free) are only published for the latest Oracle release (currently
+        // 26ai, which is also Oracle's current long term release, see https://www.oracle.com/support/lifetime-support/),
+        // so 'lts' is the latest 23.x (26ai) for now. It's expected to be different from 'latest' once Oracle Database
+        // Free is published for a new release.
+        'oracle' : [ 'latest' : 'latest', 'lts' : '23' ]
     ]
 
     // Java versions
