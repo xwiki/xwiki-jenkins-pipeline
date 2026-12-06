@@ -101,6 +101,9 @@ class XWikiFlavorUpgradeBuildTest extends BasePipelineTest
         assertEquals(UPGRADE_PATH + "/pom.xml", String.valueOf(firstBatch.get("pom")));
         assertEquals("--projects upgrade-84,upgrade-911 -e -U --fail-at-end",
             String.valueOf(firstBatch.get("mavenFlags")));
+        // No browser profile, but a display for the JUnit 4 upgrade tests of the older branches.
+        assertEquals("legacy,integration-tests,jetty,hsqldb", String.valueOf(firstBatch.get("profiles")));
+        assertEquals(true, firstBatch.get("xvnc"));
 
         // The builds are kept as long as the docker builds that run in the same environment tests job.
         this.buildConfigurations.values()

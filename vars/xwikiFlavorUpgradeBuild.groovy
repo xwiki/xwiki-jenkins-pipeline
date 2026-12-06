@@ -67,8 +67,9 @@ void call(body)
         def selectors = batch.collect { getLeafModuleName(it) }
         def buildName = "Flavor Test - Upgrade #${i + 1} for ${selectors.join(', ')}"
         builds[buildName] = {
-            // Default to any agent (no label): the standard agents provide Firefox + Xvnc, and using them keeps load
-            // off a compute-constrained pool such as the one running the docker matrix.
+            // Default to any agent (no label): every agent provides Docker (browser container of the JUnit 5 upgrade
+            // tests) as well as Firefox + Xvnc (local browser of the JUnit 4 upgrade tests of older branches), and
+            // using any agent keeps load off a compute-constrained pool such as the one running the docker matrix.
             node(config.label ?: '') {
                 xwikiBuild(buildName) {
                     // Use the same heap as the other flavor functional tests.
@@ -76,11 +77,15 @@ void call(body)
                     // Javadoc execution is on by default but we don't need it for the functional tests.
                     javadoc = false
                     goals = 'clean verify'
-                    profiles = 'legacy,integration-tests,jetty,hsqldb,firefox'
+                    // No browser profile: the firefox one is empty (Firefox is the default browser of the JUnit 4
+                    // upgrade tests) and the JUnit 5 upgrade tests run the browser in a container.
+                    profiles = 'legacy,integration-tests,jetty,hsqldb'
                     pom = upgradePom
                     // --projects selects this group's children of the upgrade aggregator. --fail-at-end so that one
                     // version's failure doesn't skip the rest of the group.
                     mavenFlags = "--projects ${selectors.join(',')} -e -U --fail-at-end"
+                    // The branches whose upgrade tests are still JUnit 4 (they use this library's master too) start a
+                    // local Firefox, which needs a display.
                     xvnc = true
                     skipChangeLog = true
                     daysToKeepStr = daysToKeep
