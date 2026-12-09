@@ -183,8 +183,9 @@ void call(name = 'Default', body)
             echoXWiki "Firefox version installed: ${firefoxVersion}"
         }
     }
-    // Audit before the build so that vulnerable npm dependencies are never installed or executed by it. A disabled build
-    // already aborted in the preparation stage. The step runs the audit once per run, in its own stage.
+    // The audit does not block the build: a failure marks the build as failed, and the other builds of the run do not
+    // wait for it. A disabled build already aborted in the preparation stage. The step runs the audit once per run, in
+    // its own stage.
     if (config.pnpmAudit != false) {
         pnpmAudit(config, javaMavenConfig, name)
     }

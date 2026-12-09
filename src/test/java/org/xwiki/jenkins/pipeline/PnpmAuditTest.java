@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -42,6 +41,7 @@ import groovy.lang.Script;
 import static com.lesfurets.jenkins.unit.MethodSignature.method;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -76,6 +76,8 @@ class PnpmAuditTest extends BasePipelineTest
 
     private final List<String> failedStages = new ArrayList<>();
 
+    private final List<Map<?, ?>> catchErrorArguments = new ArrayList<>();
+
     private final List<String> mavenOptsSeenByMaven = new ArrayList<>();
 
     private final List<Object> mavenOptsPassedToMaven = new ArrayList<>();
@@ -86,9 +88,9 @@ class PnpmAuditTest extends BasePipelineTest
 
     private Script script;
 
-    private Runnable onWait = () -> { };
+    private String currentStage;
 
-    private int waits;
+    private String caughtError;
 
     private CountDownLatch auditStarted = new CountDownLatch(1);
 
@@ -104,13 +106,14 @@ class PnpmAuditTest extends BasePipelineTest
         this.statuses.clear();
         this.stages.clear();
         this.failedStages.clear();
+        this.catchErrorArguments.clear();
         this.mavenOptsSeenByMaven.clear();
         this.mavenOptsPassedToMaven.clear();
         this.env.clear();
         getBinding().setVariable("env", this.env);
         this.script = null;
-        this.onWait = () -> { };
-        this.waits = 0;
+        this.currentStage = null;
+        this.caughtError = null;
         this.pomProperties.clear();
         this.plugins.clear();
         this.managedPlugins.clear();
@@ -128,22 +131,33 @@ class PnpmAuditTest extends BasePipelineTest
             public void doCall(String name, Closure<?> body) throws Exception
             {
                 PnpmAuditTest.this.stages.add(name);
+                PnpmAuditTest.this.currentStage = name;
                 try {
                     body.call();
                 } catch (Exception e) {
                     PnpmAuditTest.this.failedStages.add(name);
                     throw e;
+                } finally {
+                    PnpmAuditTest.this.currentStage = null;
                 }
             }
         });
-        getHelper().registerAllowedMethod(method("waitUntil", Closure.class), new Closure<Void>(this)
+        getHelper().registerAllowedMethod(method("catchError", Map.class, Closure.class), new Closure<Void>(this)
         {
-            public void doCall(Closure<?> condition) throws InterruptedException
+            public void doCall(Map<?, ?> arguments, Closure<?> body) throws Throwable
             {
-                while (!Boolean.TRUE.equals(condition.call())) {
-                    PnpmAuditTest.this.waits++;
-                    PnpmAuditTest.this.onWait.run();
-                    Thread.sleep(10);
+                PnpmAuditTest.this.catchErrorArguments.add(new HashMap<>(arguments));
+                try {
+                    body.call();
+                } catch (Throwable e) {
+                    if (e instanceof InterruptedException && Boolean.FALSE.equals(arguments.get("catchInterruptions"))) {
+                        throw e;
+                    }
+                    PnpmAuditTest.this.worsenBuildResult(String.valueOf(arguments.get("buildResult")));
+                    if ("FAILURE".equals(arguments.get("stageResult"))) {
+                        PnpmAuditTest.this.failedStages.add(PnpmAuditTest.this.currentStage);
+                    }
+                    PnpmAuditTest.this.caughtError = e.getMessage();
                 }
             }
         });
@@ -374,16 +388,41 @@ class PnpmAuditTest extends BasePipelineTest
         this.lockFiles.add("module/pnpm-lock.yaml");
         this.statuses.put("-DworkingDirectory='/ws/module' ", 1);
 
-        IllegalStateException error = assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
+        pnpmAudit(new HashMap<>());
 
-        // The other lockfile is still audited before the pipeline is stopped.
+        // The other lockfile is still audited, and the pipeline goes on.
         assertEquals("pnpm audit failed: pnpm audit failed for module/pnpm-lock.yaml (exit code 1), see the audit "
-            + "output above", error.getMessage());
+            + "output above", this.caughtError);
+        assertEquals(List.of("pnpm audit"), this.failedStages);
         assertEquals(4, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals("FAILURE", this.currentBuild.get("result"));
         assertEquals(List.of("ERROR:Default"), this.mails);
         assertTrue(this.messages.contains("ERROR: pnpm audit failed for module/pnpm-lock.yaml (exit code 1), see the "
             + "audit output above"), this.messages.toString());
+    }
+
+    @Test
+    void auditFailureIsCaughtWithTheExpectedArguments()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.statuses.put(":pnpm ", 1);
+
+        pnpmAudit(new HashMap<>());
+
+        assertEquals(List.of(Map.of("buildResult", "FAILURE", "stageResult", "FAILURE", "catchInterruptions", false)),
+            this.catchErrorArguments);
+    }
+
+    @Test
+    void auditFailureDoesNotLowerAnAbortedBuild()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        this.statuses.put(":pnpm ", 1);
+        this.currentBuild.put("result", "ABORTED");
+
+        pnpmAudit(new HashMap<>());
+
+        assertEquals("ABORTED", this.currentBuild.get("result"));
     }
 
     @Test
@@ -394,9 +433,10 @@ class PnpmAuditTest extends BasePipelineTest
 
         Map<String, Object> config = new HashMap<>();
         config.put("skipMail", true);
-        assertThrows(IllegalStateException.class, () -> pnpmAudit(config));
+        pnpmAudit(config);
 
         assertEquals("FAILURE", this.currentBuild.get("result"));
+        assertEquals(List.of("pnpm audit"), this.failedStages);
         assertTrue(this.mails.isEmpty());
     }
 
@@ -406,8 +446,9 @@ class PnpmAuditTest extends BasePipelineTest
         this.lockFiles.add("pnpm-lock.yaml");
         this.statuses.put(":install-node-and-pnpm ", 1);
 
-        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
+        pnpmAudit(new HashMap<>());
 
+        assertEquals(List.of("pnpm audit"), this.failedStages);
         assertEquals(2, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals("FAILURE", this.currentBuild.get("result"));
         assertEquals(List.of("ERROR:Default"), this.mails);
@@ -419,12 +460,13 @@ class PnpmAuditTest extends BasePipelineTest
         this.lockFiles.add("pnpm-lock.yaml");
         this.pomProperties.remove("pnpm.version");
 
-        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
+        pnpmAudit(new HashMap<>());
 
         // No guessed version: nothing is installed or audited.
         assertTrue(this.shellCommands.stream().noneMatch(command -> command.contains(PLUGIN)),
             this.shellCommands.toString());
         assertEquals("FAILURE", this.currentBuild.get("result"));
+        assertEquals(List.of("pnpm audit"), this.failedStages);
         assertEquals(List.of("ERROR:Default"), this.mails);
         assertTrue(this.messages.contains("ERROR: Cannot run the pnpm audit: the node.version [v24.21.0] and "
             + "pnpm.version [null] properties must be defined in pom.xml"), this.messages.toString());
@@ -442,9 +484,10 @@ class PnpmAuditTest extends BasePipelineTest
             }
         });
 
-        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>()));
+        pnpmAudit(new HashMap<>());
 
         assertEquals("FAILURE", this.currentBuild.get("result"));
+        assertEquals(List.of("pnpm audit"), this.failedStages);
         assertEquals(List.of("ERROR:Default"), this.mails);
         assertTrue(this.messages.contains("ERROR: Cannot run the pnpm audit: No such DSL method 'invokerPublisher'"),
             this.messages.toString());
@@ -472,7 +515,6 @@ class PnpmAuditTest extends BasePipelineTest
 
         assertEquals(commands, this.shellCommands.size(), this.shellCommands.toString());
         assertEquals(List.of("pnpm audit"), this.stages);
-        assertEquals(0, this.waits);
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
 
@@ -487,19 +529,16 @@ class PnpmAuditTest extends BasePipelineTest
     }
 
     @Test
-    void laterCallAfterFailureFailsWithoutSecondMail()
+    void laterCallAfterFailureDoesNotRerunTheAudit()
     {
         this.lockFiles.add("pnpm-lock.yaml");
         this.statuses.put(":pnpm ", 1);
-        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Main"));
+        pnpmAudit(new HashMap<>(), "Main");
         int commands = this.shellCommands.size();
 
-        IllegalStateException error =
-            assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
+        pnpmAudit(new HashMap<>(), "Distribution");
 
-        assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
         assertEquals(commands, this.shellCommands.size());
-        // No wait, so no new stage: only the audit stage of the first call failed.
         assertEquals(List.of("pnpm audit"), this.stages);
         assertEquals(List.of("pnpm audit"), this.failedStages);
         assertEquals(List.of("ERROR:Main"), this.mails);
@@ -507,92 +546,68 @@ class PnpmAuditTest extends BasePipelineTest
     }
 
     @Test
-    void concurrentCallsRunTheAuditOnce() throws Exception
+    void concurrentCallReturnsImmediatelyWithoutRunningTheAudit() throws Exception
     {
         this.lockFiles.add("pnpm-lock.yaml");
-        CountDownLatch release = blockTheAuditUntilTheSecondCallWaits();
+        CountDownLatch release = blockTheAudit();
 
         Future<?> first = startInBackground("Main");
         assertTrue(this.auditStarted.await(10, TimeUnit.SECONDS));
         pnpmAudit(new HashMap<>(), "Distribution");
+        assertFalse(first.isDone());
+        release.countDown();
         first.get(10, TimeUnit.SECONDS);
 
-        assertEquals(0, release.getCount());
-        assertTrue(this.waits > 0);
         assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count(),
             this.shellCommands.toString());
-        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.stages);
+        assertEquals(List.of("pnpm audit"), this.stages);
         assertTrue(this.failedStages.isEmpty(), this.failedStages.toString());
         assertTrue(this.mails.isEmpty());
         assertEquals("SUCCESS", this.currentBuild.get("result"));
     }
 
     @Test
-    void concurrentCallFailsWithAPointerToTheAuditStage() throws Exception
+    void interruptedFirstCallPropagatesAndLaterCallsDoNothing()
     {
         this.lockFiles.add("pnpm-lock.yaml");
-        this.statuses.put(":pnpm ", 1);
-        blockTheAuditUntilTheSecondCallWaits();
-
-        Future<?> first = startInBackground("Main");
-        assertTrue(this.auditStarted.await(10, TimeUnit.SECONDS));
-        IllegalStateException error =
-            assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
-        ExecutionException firstError = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
-
-        assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
-        assertTrue(firstError.getCause().getMessage().startsWith("pnpm audit failed: pnpm audit failed for "),
-            firstError.getCause().getMessage());
-        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.stages);
-        // The waiting caller fails inside its stage so that the stage shows as failed.
-        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.failedStages);
-        assertEquals(List.of("ERROR:Main"), this.mails);
-        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
-    }
-
-    @Test
-    void interruptedFirstCallReleasesTheWaitingCall() throws Exception
-    {
-        this.lockFiles.add("pnpm-lock.yaml");
-        CountDownLatch release = blockTheAuditUntilTheSecondCallWaits();
         getHelper().registerAllowedMethod(method("sh", Map.class), new Closure<Object>(this)
         {
             public Object doCall(Map<?, ?> parameters) throws InterruptedException
             {
                 String command = String.valueOf(parameters.get("script"));
                 PnpmAuditTest.this.shellCommands.add(command);
-                if (parameters.get("returnStdout") == Boolean.TRUE) {
-                    return PnpmAuditTest.this.pomProperties.getOrDefault(
-                        command.replaceAll(".*-Dexpression=(\\S+) .*", "$1"), "null object or invalid expression");
-                }
                 if (command.contains(":pnpm ")) {
-                    PnpmAuditTest.this.auditStarted.countDown();
-                    awaitQuietly(release);
-                    throw new InterruptedException("The build was aborted");
+                    throw new FlowInterruptedException("The build was aborted");
                 }
                 return 0;
             }
         });
 
-        Future<?> first = startInBackground("Main");
-        assertTrue(this.auditStarted.await(10, TimeUnit.SECONDS));
-        IllegalStateException error =
-            assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Distribution"));
-        ExecutionException firstError = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        Throwable error = assertThrows(Throwable.class, () -> pnpmAudit(new HashMap<>(), "Main"));
 
-        // The waiting call is released instead of hanging, with the usual pointer message.
-        assertEquals("pnpm audit failed, see stage \"pnpm audit\"", error.getMessage());
-        assertEquals("The build was aborted", rootCause(firstError).getMessage());
-        assertEquals(List.of("pnpm audit", "Wait for pnpm audit"), this.failedStages);
+        assertEquals("The build was aborted", rootCause(error).getMessage());
+        assertTrue(rootCause(error) instanceof InterruptedException, error.toString());
         // An interruption is not an audit result worth a mail.
         assertTrue(this.mails.isEmpty());
-        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
-        // A later call does not run the audit again either.
-        assertThrows(IllegalStateException.class, () -> pnpmAudit(new HashMap<>(), "Later"));
-        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count());
+        assertNull(this.caughtError);
+        assertEquals("SUCCESS", this.currentBuild.get("result"));
+        int commands = this.shellCommands.size();
+
+        pnpmAudit(new HashMap<>(), "Later");
+
+        assertEquals(commands, this.shellCommands.size(), this.shellCommands.toString());
+        assertEquals(List.of("pnpm audit"), this.stages);
     }
 
-    private CountDownLatch blockTheAuditUntilTheSecondCallWaits()
+    private void worsenBuildResult(String result)
+    {
+        List<String> order = List.of("SUCCESS", "UNSTABLE", "FAILURE", "ABORTED");
+        if (order.indexOf(result) > order.indexOf((String) this.currentBuild.get("result"))) {
+            this.currentBuild.put("result", result);
+        }
+    }
+
+    private CountDownLatch blockTheAudit()
     {
         CountDownLatch release = new CountDownLatch(1);
         this.auditStarted = new CountDownLatch(1);
@@ -604,13 +619,20 @@ class PnpmAuditTest extends BasePipelineTest
                 this.auditStarted.countDown();
                 awaitQuietly(release);
             }
-            return this.statuses.entrySet().stream().filter(entry -> command.contains(entry.getKey()))
-                .map(Map.Entry::getValue).findFirst().orElse(0);
+            return 0;
         });
-        this.onWait = release::countDown;
         // Load the script before starting the threads.
         loadAuditScript();
         return release;
+    }
+
+    /** Stand-in for the {@code FlowInterruptedException} of the workflow API, which is an InterruptedException. */
+    private static class FlowInterruptedException extends InterruptedException
+    {
+        FlowInterruptedException(String message)
+        {
+            super(message);
+        }
     }
 
     private static Map<String, String> frontendPlugin(String version)

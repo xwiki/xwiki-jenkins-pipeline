@@ -23,18 +23,17 @@
 import groovy.transform.Field
 
 /**
- * State of the audit for the current run: {@code null} before any audit, then {@code 'RUNNING'} while a build runs it,
- * then {@code 'PASSED'} or {@code 'FAILED'}. The script instance is shared by all the builds (and parallel branches) of
- * the run.
+ * Whether a build of the current run already started the audit. The script instance is shared by all the builds (and
+ * parallel branches) of the run.
  */
-@Field def pnpmAuditState = null
+@Field def pnpmAuditStarted = false
 
 /**
  * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run. The first build to call
- * this step runs the audit in a {@code pnpm audit} stage. The builds called while it runs wait for its result in a
- * {@code Wait for pnpm audit} stage, and the later builds reuse it. Node and pnpm are installed in the temporary
- * directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and {@code pnpm.version}
- * properties and the frontend-maven-plugin version of the effective pom. A failing audit sends a mail and stops the pipeline.
+ * this step runs the audit in a {@code pnpm audit} stage. The other builds skip it. Node and pnpm are installed in the
+ * temporary directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and
+ * {@code pnpm.version} properties and the frontend-maven-plugin version of the effective pom. A failing audit sends a
+ * mail and marks the stage and the build as failed, without stopping the pipeline.
  *
  * @param config the configuration map passed to the {@code xwikiBuild} step
  * @param javaMavenConfig the result of {@code configureJavaTool}
@@ -42,40 +41,18 @@ import groovy.transform.Field
  */
 void call(config, javaMavenConfig, name = 'Default')
 {
-    // No pipeline step between the read and the write of the state, so that the CPS thread cannot switch to another
+    // No pipeline step between the read and the write of the flag, so that the CPS thread cannot switch to another
     // branch in between and let two builds run the audit.
-    def firstCaller = pnpmAuditState == null
-    if (firstCaller) {
-        pnpmAuditState = 'RUNNING'
-        try {
-            stage('pnpm audit') {
-                echoXWiki "Running the pnpm audit for build ${name}"
-                runAudit(config, javaMavenConfig, name)
-            }
-        } catch (Throwable e) {
-            // Release the builds waiting for the result, also when the audit is interrupted.
-            if (pnpmAuditState == 'RUNNING') {
-                pnpmAuditState = 'FAILED'
-            }
-            throw e
-        }
-    } else if (pnpmAuditState == 'RUNNING') {
-        // Fail inside the stage so that it shows as failed.
-        stage('Wait for pnpm audit') {
-            waitUntil {
-                pnpmAuditState != 'RUNNING'
-            }
-            failIfAuditFailed()
-        }
-    } else {
-        failIfAuditFailed()
+    if (pnpmAuditStarted) {
+        return
     }
-}
-
-private void failIfAuditFailed()
-{
-    if (pnpmAuditState == 'FAILED') {
-        error "pnpm audit failed, see stage \"pnpm audit\""
+    pnpmAuditStarted = true
+    stage('pnpm audit') {
+        echoXWiki "Running the pnpm audit for build ${name}"
+        // Report the failure on the stage and the build, but let the pipeline continue. An abort still stops it.
+        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE', catchInterruptions: false) {
+            runAudit(config, javaMavenConfig, name)
+        }
     }
 }
 
@@ -83,7 +60,6 @@ private void runAudit(config, javaMavenConfig, name)
 {
     def lockFiles = findFiles(glob: '**/pnpm-lock.yaml', excludes: '**/node_modules/**,**/target/**')
     if (lockFiles.size() == 0) {
-        pnpmAuditState = 'PASSED'
         echoXWiki "No pnpm-lock.yaml file found, skipping the pnpm audit"
         return
     }
@@ -157,14 +133,11 @@ private void runAudit(config, javaMavenConfig, name)
     }
 
     if (failures.isEmpty()) {
-        pnpmAuditState = 'PASSED'
         echoXWiki "pnpm audit passed for all the pnpm-lock.yaml files"
     } else {
-        pnpmAuditState = 'FAILED'
         for (def failure in failures) {
             echoXWiki "ERROR: ${failure}"
         }
-        currentBuild.result = 'FAILURE'
         if (!config.skipMail) {
             sendMail('ERROR', name)
         }
