@@ -21,6 +21,7 @@ package org.xwiki.jenkins.pipeline;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,7 +45,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -194,15 +194,21 @@ class XWikiBuildTest extends BasePipelineTest
     }
 
     @Test
-    void pnpmAuditFailureStopsThePipelineBeforeTheBuild()
+    void pnpmAuditFailureDoesNotStopThePipeline()
     {
         List<String> audits = new ArrayList<>();
         List<String> stages = registerBuildStubs(audits, true);
+        List<String> mails = new ArrayList<>();
+        stub(method("sendMail", String.class, String.class), arguments -> mails.add(Arrays.toString(arguments)));
 
-        assertThrows(IllegalStateException.class, () -> runXWikiBuild("Main", new HashMap<>()));
+        runXWikiBuild("Main", new HashMap<>());
 
         assertEquals(List.of("Main"), audits);
-        assertEquals(List.of("Preparation for Main"), stages);
+        assertEquals(List.of("Preparation for Main", "Build for Main", "Post Build for Main"), stages);
+        Map<?, ?> currentBuild = (Map<?, ?>) getBinding().getVariable("currentBuild");
+        assertEquals("FAILURE", currentBuild.get("result"));
+        // The audit step sends its own mail, and there is no failing test to report.
+        assertEquals(List.of(), mails);
     }
 
     @Test
@@ -232,7 +238,8 @@ class XWikiBuildTest extends BasePipelineTest
         });
         getBinding().setVariable("env", new HashMap<>(Map.of("BRANCH_NAME", "master")));
         getBinding().setVariable("NODE_NAME", "agent");
-        getBinding().setVariable("currentBuild", new HashMap<>());
+        Map<String, Object> currentBuild = new HashMap<>();
+        getBinding().setVariable("currentBuild", currentBuild);
         getHelper().registerAllowedMethod(method("echoXWiki", String.class), (Object message) -> { });
         getHelper().registerAllowedMethod(method("isMasterBranch", String.class), (Object branch) -> true);
         getHelper().registerAllowedMethod(method("isStableBranch", String.class), (Object branch) -> false);
@@ -267,7 +274,15 @@ class XWikiBuildTest extends BasePipelineTest
         stub(method("pnpmAudit", Map.class, Map.class, String.class), arguments -> {
             audits.add(String.valueOf(arguments[2]));
             if (failingAudit) {
-                throw new IllegalStateException("pnpm audit failed");
+                // The failure reported by catchError, with the test results lookup of the post build.
+                currentBuild.put("result", "FAILURE");
+                currentBuild.put("rawBuild", new Object()
+                {
+                    public Object getAction(Class<?> type)
+                    {
+                        return null;
+                    }
+                });
             }
             return null;
         });

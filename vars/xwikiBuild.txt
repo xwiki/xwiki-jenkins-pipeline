@@ -62,6 +62,7 @@ The following options are available:
   to increase the docker image pull rate limit. Use an empty string to not log in against DockerHub.
 * `dockerHubUserId` = `userId` (by default it's `xwikici`). Id of the DockerHub user. See `dockerHubSecretId` above.
 * `pnpmAudit` = `false` (default is `true`). If false then don't run `pnpm audit` on the `pnpm-lock.yaml` files of the
-  workspace. The audit runs once per pipeline run, before the build of the first `xwikiBuild` call. The other calls reuse
-  its result, and a failure stops the pipeline before the build. See `pnpmAudit` for the details and for how to accept
-  a false positive. It only catches packages with a published advisory.
+  workspace. The audit runs once per pipeline run, before the build of the first `xwikiBuild` call. The other calls skip
+  it and do not wait for it. A failure marks the build as failed but does not stop the pipeline. After a failed audit,
+  the mail sent for failing tests has the `FAILURE` status instead of `UNSTABLE`. See `pnpmAudit` for the details and
+  for how to accept a false positive. It only catches packages with a published advisory.

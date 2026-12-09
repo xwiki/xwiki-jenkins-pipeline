@@ -3,19 +3,19 @@ Run `pnpm audit --audit-level=high` on every `pnpm-lock.yaml` file of the worksp
 
 The step is called by `xwikiBuild` after the checkout and before the `Build` stage. The audit runs once per pipeline
 run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit` stage and logs the name of its build. The
-calls made while it runs (parallel branches) wait for its result in a `Wait for pnpm audit` stage, which shows the
-waiting time. The later calls reuse the result without running the audit again and create no stage. Environment test
-jobs follow the same rule.
+other calls, including the ones made while it runs (parallel branches), skip the audit and create no stage. Environment
+test jobs follow the same rule.
 
 The audit is defined by the first call of the run: its workspace (so its lockfiles), its `config` (`pom`, `mavenTool`,
 `skipMail`) and its Java configuration are used for the whole run, and its build name goes in the mail subject. The
-result is not computed again for the other calls, even when their workspace or `pom` differ. This is intended: all the
+audit does not run again for the other calls, even when their workspace or `pom` differ. This is intended: all the
 builds of a run check out the same commit.
 
-A failing audit sends one mail (unless `skipMail` is set) and stops the pipeline before the build, so vulnerable
-dependencies are not installed or executed. The other calls stop with a short message that points to the stage holding
-the audit output, for example `pnpm audit failed, see stage "pnpm audit"`, and send no mail. The audit only catches
-packages with a published advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
+A failing audit sends one mail (unless `skipMail` is set) and marks the `pnpm audit` stage and the build as failed. The
+audit does not gate any build. The builds run as usual and report their own results, but the final build result is
+`FAILURE`. The other builds of the run do not wait for the audit, so they can install and run a vulnerable dependency
+while it runs. Aborting the build during the audit still stops the pipeline. The audit only catches packages with a
+published advisory. Use `pnpmAudit = false` in the `xwikiBuild` configuration to disable it.
 
 Node and pnpm are installed in a `pnpm-audit` directory of the temporary directory of the workspace (`pwd(tmp: true)`)
 with the `install-node-and-pnpm` goal of the `frontend-maven-plugin`, using the `node.version` and `pnpm.version`
