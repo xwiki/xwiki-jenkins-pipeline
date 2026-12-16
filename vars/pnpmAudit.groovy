@@ -20,16 +20,8 @@
  * 02110-1301 USA, or see the FSF site: http://www.fsf.org.
  */
 
-import groovy.transform.Field
-
 /**
- * Whether a build of the current run already started the audit. The script instance is shared by all the builds (and
- * parallel branches) of the run.
- */
-@Field def pnpmAuditStarted = false
-
-/**
- * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run. The first build to call
+ * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run, whichever script calls it. The first build to call
  * this step runs the audit in a {@code pnpm audit} stage. The other builds skip it. Node and pnpm are installed in the
  * temporary directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and
  * {@code pnpm.version} properties and the frontend-maven-plugin version of the effective pom. A failing audit sends a
@@ -41,12 +33,13 @@ import groovy.transform.Field
  */
 void call(config, javaMavenConfig, name = 'Default')
 {
-    // No pipeline step between the read and the write of the flag, so that the CPS thread cannot switch to another
-    // branch in between and let two builds run the audit.
-    if (pnpmAuditStarted) {
+    // The flag lives in env, not in a script field: Jenkins creates one instance of this script per calling script, so
+    // xwikiBuild called from the Jenkinsfile and from xwikiITBuild would not share a field. No pipeline step between the
+    // read and the write of the flag, so that the CPS thread cannot switch to another branch in between.
+    if (env.XWIKI_PNPM_AUDIT_STARTED) {
         return
     }
-    pnpmAuditStarted = true
+    env.XWIKI_PNPM_AUDIT_STARTED = 'true'
     stage('pnpm audit') {
         echoXWiki "Running the pnpm audit for build ${name}"
         // Report the failure on the stage and the build, but let the pipeline continue. An abort still stops it.

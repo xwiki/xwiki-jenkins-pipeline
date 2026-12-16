@@ -2,7 +2,7 @@ Run `pnpm audit --audit-level=high` on every `pnpm-lock.yaml` file of the worksp
 `target` directories are ignored). Development dependencies are included. Nothing is done when there is no lockfile.
 
 The step is called by `xwikiBuild` after the checkout and before the `Build` stage. The audit runs once per pipeline
-run, not once per `xwikiBuild` call. The first call runs it in a `pnpm audit` stage and logs the name of its build. The
+run, not once per `xwikiBuild` call. A run-wide `XWIKI_PNPM_AUDIT_STARTED` environment variable records that the audit started. The first call runs it in a `pnpm audit` stage and logs the name of its build. The
 other calls, including the ones made while it runs (parallel branches), skip the audit and create no stage. Environment
 test jobs follow the same rule.
 
