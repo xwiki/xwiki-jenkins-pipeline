@@ -21,11 +21,11 @@
  */
 
 /**
- * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run, whichever script calls it. The first build to call
- * this step runs the audit in a {@code pnpm audit} stage. The other builds skip it. Node and pnpm are installed in the
- * temporary directory of the workspace with the frontend-maven-plugin, using the {@code node.version} and
- * {@code pnpm.version} properties and the frontend-maven-plugin version of the effective pom. A failing audit sends a
- * mail and marks the stage and the build as failed, without stopping the pipeline.
+ * Run {@code pnpm audit} on every {@code pnpm-lock.yaml} of the workspace, once per run, whichever script calls it. The
+ * first build to call this step runs the audit in a {@code pnpm audit} stage. The other builds skip it. Node and pnpm
+ * are installed in the temporary directory of the workspace with the frontend-maven-plugin, using the
+ * {@code node.version} and {@code pnpm.version} properties and the frontend-maven-plugin version of the effective pom.
+ * A failing audit sends a mail and marks the stage and the build as failed, without stopping the pipeline.
  *
  * @param config the configuration map passed to the {@code xwikiBuild} step
  * @param javaMavenConfig the result of {@code configureJavaTool}
@@ -34,8 +34,8 @@
 void call(config, javaMavenConfig, name = 'Default')
 {
     // The flag lives in env, not in a script field: Jenkins creates one instance of this script per calling script, so
-    // xwikiBuild called from the Jenkinsfile and from xwikiITBuild would not share a field. No pipeline step between the
-    // read and the write of the flag, so that the CPS thread cannot switch to another branch in between.
+    // xwikiBuild called from the Jenkinsfile and from xwikiITBuild would not share a field. No pipeline step
+    // between the read and the write of the flag, so that the CPS thread cannot switch to another branch in between.
     if (env.XWIKI_PNPM_AUDIT_STARTED) {
         return
     }
