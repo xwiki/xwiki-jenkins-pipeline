@@ -559,8 +559,12 @@ private def wrapInSonarQube(config, closure)
         timeout(time: 1, unit: 'HOURS') {
             // Reuse taskId previously collected by withSonarQubeEnv
             def qg = waitForQualityGate()
-            if (qg.status != 'OK') {
+            if (qg.status == 'ERROR') {
                 error "Pipeline aborted due to quality gate failure: ${qg.status}"
+            } else if (qg.status != 'OK') {
+                // NONE means that nothing was evaluated (e.g. the first analysis of a project or a branch, which has
+                // no new code to check yet), so there's no reason to fail the build
+                echoXWiki "Quality gate status is [${qg.status}], not failing the build"
             }
         }
     } else {
