@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -315,6 +316,62 @@ class XWikiBuildTest extends BasePipelineTest
                 delegate.putAll(config);
             }
         } });
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "OK, false",
+        // Nothing was evaluated, e.g. the first analysis of a branch has no new code to check yet.
+        "NONE, false",
+        // Deprecated status, which is not a failure.
+        "WARN, false",
+        "ERROR, true"
+    })
+    void wrapInSonarQube(String qualityGateStatus, boolean expectedFailure)
+    {
+        List<String> calls = new ArrayList<>();
+        getHelper().registerAllowedMethod(method("withSonarQubeEnv", String.class, Closure.class),
+            new Closure<Void>(this)
+            {
+                public void doCall(String server, Closure<?> body)
+                {
+                    calls.add("withSonarQubeEnv " + server);
+                    body.call();
+                }
+            });
+        getHelper().registerAllowedMethod(method("timeout", Map.class, Closure.class), new Closure<Object>(this)
+        {
+            public Object doCall(Map<?, ?> arguments, Closure<?> body)
+            {
+                return body.call();
+            }
+        });
+        getHelper().registerAllowedMethod(method("waitForQualityGate"),
+            (Object arg) -> new HashMap<>(Map.of("status", qualityGateStatus)));
+        getHelper().registerAllowedMethod(method("echoXWiki", String.class), (Object message) -> { });
+        getHelper().registerAllowedMethod(method("error", String.class), (Object message) -> {
+            throw new IllegalStateException(String.valueOf(message));
+        });
+        Script script = loadScript("vars/xwikiBuild.groovy");
+
+        Map<String, Object> config = new HashMap<>(Map.of("sonar", true));
+        Closure<Void> build = new Closure<Void>(this)
+        {
+            public void doCall()
+            {
+                calls.add("build");
+            }
+        };
+        if (expectedFailure) {
+            IllegalStateException exception = assertThrows(IllegalStateException.class,
+                () -> script.invokeMethod("wrapInSonarQube", new Object[] { config, build }));
+            assertEquals("Pipeline aborted due to quality gate failure: ERROR", exception.getMessage());
+        } else {
+            script.invokeMethod("wrapInSonarQube", new Object[] { config, build });
+        }
+
+        // The build is executed with the SonarQube environment in all cases.
+        assertEquals(List.of("withSonarQubeEnv sonar", "build"), calls);
     }
 
     @ParameterizedTest
