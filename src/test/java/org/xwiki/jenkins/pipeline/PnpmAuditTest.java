@@ -599,6 +599,22 @@ class PnpmAuditTest extends BasePipelineTest
         assertEquals(List.of("pnpm audit"), this.stages);
     }
 
+    @Test
+    void callsFromDifferentScriptInstancesRunTheAuditOnce()
+    {
+        this.lockFiles.add("pnpm-lock.yaml");
+        // Jenkins creates one instance of the step per calling script: the Jenkinsfile and xwikiITBuild each get one.
+        Script fromJenkinsfile = loadScript("vars/pnpmAudit.groovy");
+        Script fromXWikiITBuild = loadScript("vars/pnpmAudit.groovy");
+
+        callAudit(fromJenkinsfile, "Main");
+        callAudit(fromXWikiITBuild, "IT");
+
+        assertEquals(1, this.shellCommands.stream().filter(command -> command.contains(":pnpm ")).count(),
+            this.shellCommands.toString());
+        assertEquals(List.of("pnpm audit"), this.stages);
+    }
+
     private void worsenBuildResult(String result)
     {
         List<String> order = List.of("SUCCESS", "UNSTABLE", "FAILURE", "ABORTED");
@@ -683,9 +699,19 @@ class PnpmAuditTest extends BasePipelineTest
 
     private void pnpmAudit(Map<String, Object> config, String name)
     {
+        callAudit(loadAuditScript(), config, name);
+    }
+
+    private void callAudit(Script audit, String name)
+    {
+        callAudit(audit, new HashMap<>(), name);
+    }
+
+    private void callAudit(Script audit, Map<String, Object> config, String name)
+    {
         Map<String, Object> javaMavenConfig = new HashMap<>();
         javaMavenConfig.put("jdk", "java21");
         javaMavenConfig.put("mavenOpts", "-Xmx1920m");
-        loadAuditScript().invokeMethod("call", new Object[] { config, javaMavenConfig, name });
+        audit.invokeMethod("call", new Object[] { config, javaMavenConfig, name });
     }
 }
