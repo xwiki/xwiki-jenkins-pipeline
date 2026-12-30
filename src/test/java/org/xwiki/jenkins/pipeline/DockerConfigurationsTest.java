@@ -80,6 +80,7 @@ class DockerConfigurationsTest extends BasePipelineTest
         Map<?, ?> mariaDBTomcat = (Map<?, ?>) configurations.get("MariaDB lts, Tomcat 10-jdk21, Filesystem, Firefox");
         assertEquals("10-jdk21", String.valueOf(mariaDBTomcat.get("servletEngineTag")));
         assertEquals("21", String.valueOf(mariaDBTomcat.get("javaVersion")));
+        assertEquals("debian:oldstable", mariaDBTomcat.get("xwiki.test.debian.system"));
     }
 
     @Test

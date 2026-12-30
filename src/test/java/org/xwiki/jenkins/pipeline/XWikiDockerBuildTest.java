@@ -97,7 +97,8 @@ class XWikiDockerBuildTest extends BasePipelineTest
                     configurations.put(gString("MySQL", ", Tomcat, Firefox"), orderedMap("database", "mysql",
                         "databaseTag", "9", "servletEngine", "tomcat", "browser", "firefox"));
                     configurations.put(gString("PostgreSQL", ", Jetty, Chrome"),
-                        orderedMap("database", "postgresql", "servletEngine", "jetty", "browser", "chrome"));
+                        orderedMap("database", "postgresql", "servletEngine", "jetty", "browser", "chrome",
+                            "xwiki.test.debian.system", "debian:oldstable"));
                     config.put("configurations", configurations);
                     config.put("modules",
                         List.of("xwiki-platform-core/xwiki-platform-a", "xwiki-platform-core/xwiki-platform-b"));
@@ -109,14 +110,15 @@ class XWikiDockerBuildTest extends BasePipelineTest
         // The test framework is built first, then each batch of modules for each configuration.
         assertEquals(List.of("Test Framework", MYSQL_BUILD, POSTGRESQL_BUILD),
             List.copyOf(this.buildConfigurations.keySet()));
-        // Each configuration is passed as system properties, and the WCAG tests only run for the first one.
+        // Each configuration is passed as system properties (as is when the name is complete), and the WCAG tests only
+        // run for the first one.
         assertEquals("-Dmaven.build.dir=target/mysql-9-default-tomcat-default-firefox " + COMMON_PROPERTIES
             + " -Dxwiki.test.ui.database=mysql -Dxwiki.test.ui.databaseTag=9 -Dxwiki.test.ui.servletEngine=tomcat"
             + " -Dxwiki.test.ui.browser=firefox -Dxwiki.test.ui.wcag=true",
             String.valueOf(this.buildConfigurations.get(MYSQL_BUILD).get("properties")));
         assertEquals("-Dmaven.build.dir=target/postgresql-default-default-jetty-default-chrome " + COMMON_PROPERTIES
             + " -Dxwiki.test.ui.database=postgresql -Dxwiki.test.ui.servletEngine=jetty"
-            + " -Dxwiki.test.ui.browser=chrome",
+            + " -Dxwiki.test.ui.browser=chrome -Dxwiki.test.debian.system=debian:oldstable",
             String.valueOf(this.buildConfigurations.get(POSTGRESQL_BUILD).get("properties")));
     }
 
