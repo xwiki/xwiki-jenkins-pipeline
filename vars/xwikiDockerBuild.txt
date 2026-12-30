@@ -23,7 +23,8 @@ The following options are available:
 
 * `configurations`: The map of XWiki configurations (configuration name to configuration properties) on which to
   execute the Docker/TestContainers-based tests (see `dockerConfigurations`). Each configuration property is passed
-  as a `xwiki.test.ui.<property name>` system property.
+  as a `xwiki.test.ui.<property name>` system property, or as is when its name starts with `xwiki.` (e.g.
+  `xwiki.test.debian.system`).
 * `modules`: The list of paths of the Maven modules on which to execute the Docker/TestContainers-based tests (e.g.
   `xwiki-platform-core/xwiki-platform-menu`, see `dockerModules` to find them all).
 * `batchSize` = `2` (default is `4`). The number of modules to test in the same build (i.e. on the same agent), for

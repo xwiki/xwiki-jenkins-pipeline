@@ -118,10 +118,13 @@ void call(boolean isParallel = true, body)
 // iterating over a map keeps its iterator and current entry, which aren't serializable, in the program state: if
 // Jenkins saves that state meanwhile, for instance because another parallel branch is running, the build fails with a
 // NotSerializableException.
+// The properties which are not specific to the docker test framework are indicated with their complete name.
 @NonCPS
 private def getTestConfigurationSystemProperties(def testConfig)
 {
-    return testConfig.collect { key, value -> "-Dxwiki.test.ui.${key}=${value}".toString() }
+    return testConfig.collect { key, value ->
+        "-D${key.startsWith('xwiki.') ? '' : 'xwiki.test.ui.'}${key}=${value}".toString()
+    }
 }
 
 private def getTestConfigurationName(def testConfig)

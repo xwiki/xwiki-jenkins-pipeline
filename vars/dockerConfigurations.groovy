@@ -201,7 +201,9 @@ def getAllConfigurations(def xwikiVersion, def versions)
             'jdbcVersion' : 'pom',
             'servletEngine' : 'tomcat',
             'servletEngineTag' : versions.tomcat.lts,
-            'javaVersion' : versions.java.tomcat.lts
+            'javaVersion' : versions.java.tomcat.lts,
+            // Only used by the test of the Debian packages: the previous version of Debian is still used a lot.
+            'xwiki.test.debian.system' : 'debian:oldstable'
         ], 'filesystem', 'firefox', xwikiVersion
     )
 
