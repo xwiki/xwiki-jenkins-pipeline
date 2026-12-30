@@ -93,6 +93,14 @@ def call(configurationName)
     versions.'tomcat' = [ 'latest' : "${tomcatMaxVersion}-jdk${tomcatJavaMaxVersion}", 'lts' : "${tomcatMinVersion}-jdk${javaMinVersion}", 'latestunsupported' : "${tomcatUnsupportedVersion}"]
     versions.'jetty' = [ 'latest' : "${jettyMaxVersion}-jdk${jettyJavaMaxVersion}", 'lts' : "${jettyMinVersion}-jdk${javaMinVersion}", 'latestunsupported' : "${jettyUnsupportedVersion}"]
 
+    // The major version of Java to use with each application server. It's also indicated in the tags above, for the
+    // branches of XWiki in which the test framework does not support the javaVersion property.
+    // The unsupported configurations use the version of Java provided by the image.
+    versions.'java' = [
+        'tomcat' : [ 'latest' : "${tomcatJavaMaxVersion}", 'lts' : "${javaMinVersion}" ],
+        'jetty' : [ 'latest' : "${jettyJavaMaxVersion}", 'lts' : "${javaMinVersion}" ]
+    ]
+
     def configurations = [:]
     configurations.'docker-latest' = getLatestConfigurations(xwikiVersion, versions)
     configurations.'docker-all' = getAllConfigurations(xwikiVersion, versions)
@@ -119,7 +127,8 @@ def getLatestConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.mysql.latest,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'tomcat',
-            'servletEngineTag' : versions.tomcat.latest
+            'servletEngineTag' : versions.tomcat.latest,
+            'javaVersion' : versions.java.tomcat.latest
         ], 'filesystem', 'chrome', xwikiVersion
     )
 
@@ -132,7 +141,8 @@ def getLatestConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.mariadb.latest,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'jetty',
-            'servletEngineTag' : versions.jetty.latest
+            'servletEngineTag' : versions.jetty.latest,
+            'javaVersion' : versions.java.jetty.latest
         ], 's3', 'firefox', xwikiVersion
     )
 
@@ -145,7 +155,8 @@ def getLatestConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.postgresql.latest,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'tomcat',
-            'servletEngineTag' : versions.tomcat.latest
+            'servletEngineTag' : versions.tomcat.latest,
+            'javaVersion' : versions.java.tomcat.latest
         ], 's3', 'chrome', xwikiVersion
     )
 
@@ -158,7 +169,8 @@ def getLatestConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.oracle.latest,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'jetty',
-            'servletEngineTag' : versions.jetty.latest
+            'servletEngineTag' : versions.jetty.latest,
+            'javaVersion' : versions.java.jetty.latest
         // Use the filesystem blob store with Oracle: it's our most memory-hungry database and pairing it with the
         // MinIO (S3) container overcommits the agent's RAM. S3 is still covered by the MariaDB and PostgreSQL configs.
         ], 'filesystem', 'firefox', xwikiVersion
@@ -188,7 +200,8 @@ def getAllConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.mariadb.lts,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'tomcat',
-            'servletEngineTag' : versions.tomcat.lts
+            'servletEngineTag' : versions.tomcat.lts,
+            'javaVersion' : versions.java.tomcat.lts
         ], 'filesystem', 'firefox', xwikiVersion
     )
 
@@ -201,7 +214,8 @@ def getAllConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.postgresql.lts,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'jetty',
-            'servletEngineTag' : versions.jetty.lts
+            'servletEngineTag' : versions.jetty.lts,
+            'javaVersion' : versions.java.jetty.lts
         ], 's3', 'chrome', xwikiVersion
     )
 
@@ -217,7 +231,8 @@ def getAllConfigurations(def xwikiVersion, def versions)
             'databaseTag' : versions.mysql.lts,
             'jdbcVersion' : 'pom',
             'servletEngine' : 'tomcat',
-            'servletEngineTag' : versions.tomcat.lts
+            'servletEngineTag' : versions.tomcat.lts,
+            'javaVersion' : versions.java.tomcat.lts
         ], 'filesystem', 'chrome', xwikiVersion
     )
 

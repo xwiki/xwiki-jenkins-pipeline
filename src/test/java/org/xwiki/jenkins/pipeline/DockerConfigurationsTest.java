@@ -32,6 +32,8 @@ import com.lesfurets.jenkins.unit.BasePipelineTest;
 
 import static com.lesfurets.jenkins.unit.MethodSignature.method;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Unit tests for the {@code dockerConfigurations} pipeline library step.
@@ -70,6 +72,38 @@ class DockerConfigurationsTest extends BasePipelineTest
     @Test
     void allConfigurations()
     {
+        Map<String, Map<?, ?>> configurations = getConfigurations("docker-all");
+
+        Map<?, ?> postgreSQLJetty = (Map<?, ?>) configurations.get("PostgreSQL 17, Jetty 12.0-jdk21, S3, Chrome");
+        assertEquals("12.0-jdk21", String.valueOf(postgreSQLJetty.get("servletEngineTag")));
+        assertEquals("21", String.valueOf(postgreSQLJetty.get("javaVersion")));
+        Map<?, ?> mariaDBTomcat = (Map<?, ?>) configurations.get("MariaDB lts, Tomcat 10-jdk21, Filesystem, Firefox");
+        assertEquals("10-jdk21", String.valueOf(mariaDBTomcat.get("servletEngineTag")));
+        assertEquals("21", String.valueOf(mariaDBTomcat.get("javaVersion")));
+    }
+
+    @Test
+    void latestConfigurations()
+    {
+        Map<String, Map<?, ?>> configurations = getConfigurations("docker-latest");
+
+        assertEquals(4, configurations.size());
+        configurations.forEach((name, configuration) -> {
+            assertTrue(String.valueOf(configuration.get("servletEngineTag")).endsWith("-jdk25"), name);
+            assertEquals("25", String.valueOf(configuration.get("javaVersion")), name);
+        });
+    }
+
+    @Test
+    void unsupportedConfigurations()
+    {
+        // The version of Java is the one provided by the image.
+        getConfigurations("docker-unsupported").forEach(
+            (name, configuration) -> assertFalse(configuration.containsKey("javaVersion"), name));
+    }
+
+    private Map<String, Map<?, ?>> getConfigurations(String type)
+    {
         getHelper().registerAllowedMethod(method("readMavenPom", Map.class),
             (Object arg) -> Map.of("version", "18.4.0-SNAPSHOT"));
         getHelper().registerAllowedMethod(method("echoXWiki", String.class), (Object message) -> { });
@@ -80,12 +114,9 @@ class DockerConfigurationsTest extends BasePipelineTest
 
         Map<String, Map<?, ?>> configurations = new HashMap<>();
         // Note: the configuration names are GStrings, hence the conversion of the keys to String.
-        ((Map<?, ?>) loadScript("vars/dockerConfigurations.groovy").invokeMethod("call", new Object[] { "docker-all" }))
+        ((Map<?, ?>) loadScript("vars/dockerConfigurations.groovy").invokeMethod("call", new Object[] { type }))
             .forEach((name, configuration) -> configurations.put(String.valueOf(name), (Map<?, ?>) configuration));
 
-        Map<?, ?> postgreSQLJetty = (Map<?, ?>) configurations.get("PostgreSQL 17, Jetty 12.0-jdk21, S3, Chrome");
-        assertEquals("12.0-jdk21", String.valueOf(postgreSQLJetty.get("servletEngineTag")));
-        Map<?, ?> mariaDBTomcat = (Map<?, ?>) configurations.get("MariaDB lts, Tomcat 10-jdk21, Filesystem, Firefox");
-        assertEquals("10-jdk21", String.valueOf(mariaDBTomcat.get("servletEngineTag")));
+        return configurations;
     }
 }
